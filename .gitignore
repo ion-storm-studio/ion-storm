@@ -27,3 +27,6 @@ AGENT.md
 CLAUDE.md
 PROJECT_MAP.md
 progress.md
+admin.env 
+start.ps1
+.tmp-*

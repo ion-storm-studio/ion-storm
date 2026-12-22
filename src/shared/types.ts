@@ -82,6 +82,16 @@ export interface ZoneState {
 }
 
 export interface GameState {
+  // 本次操作在桌面公开的事件，供客户端在结算后的快照中还原瞬时效果。
+  tableFx?: {
+    draws?: number[];
+    card?: CardId;
+    reagent?: CardId;
+    revealed?: CardId;
+    skippedId?: PlayerId;
+    radiation?: string[];
+    leak?: boolean;
+  };
   id: string;
   status: "lobby" | "opening-exchange" | "playing" | "ended";
   mode: "local" | "online";

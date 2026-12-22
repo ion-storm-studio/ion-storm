@@ -16,6 +16,7 @@ export interface PlayedBatchEvent {
 }
 
 export interface DeferredTrigger {
+  selfCardId?: string;
   listener: CustomEventListenerRule;
   selfInstanceId: string;
   event: CustomEventContext;

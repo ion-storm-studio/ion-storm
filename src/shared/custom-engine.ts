@@ -613,7 +613,7 @@ function dispatchRemoval(game: CustomGameState, registry: CustomCardRegistry, in
       for (const listener of def.on) {
         if (listener.when !== "self.removed") continue;
         if (!listenerMatchesEvent(listener, context)) continue;
-        const trigger: DeferredTrigger = { listener, selfInstanceId: instance.instanceId, event: sanitizeEvent(context) };
+        const trigger: DeferredTrigger = { listener, selfCardId: instance.cardId, selfInstanceId: instance.instanceId, event: sanitizeEvent(context) };
         if (listener.phase === "afterOperationPrimaryEffect" && context.exec) {
           context.exec.deferred.push(trigger);
         } else {
@@ -625,6 +625,7 @@ function dispatchRemoval(game: CustomGameState, registry: CustomCardRegistry, in
 }
 
 function runListenerTrigger(game: CustomGameState, registry: CustomCardRegistry, trigger: DeferredTrigger, scoreToOverride?: PlayerId): void {
+  if (trigger.selfCardId === "U" && trigger.event.cause === "operation") (game.tableFx ??= {}).leak = true;
   const exec: ExecContext = {
     game,
     registry,
@@ -1140,6 +1141,10 @@ function drawInstances(
     drawn.push(card);
     if (scorePlayerId) addCustomScore(game, scorePlayerId, 1);
   }
+  if (game.tableFx && drawn.length) {
+    const draws = game.tableFx.draws ??= [];
+    draws[seat] = (draws[seat] ?? 0) + drawn.length;
+  }
   if (log && player) {
     const shortage = drawn.length < count ? `，应摸 ${count} 张但牌堆仅提供 ${drawn.length} 张` : "";
     appendCustomRuntimeEvent(game, player, {
@@ -1411,7 +1416,10 @@ function resolveCustomCounter(game: CustomGameState, registry: CustomCardRegistr
   if (instances.length !== action.instanceIds.length) return;
   fireTurnStartedForPlayer(game, registry, player.seat);
   for (const instance of instances) game.zones.discard.push(instance);
-  const steps = action.comboId ? rules.combos[action.comboId]?.counter : registry.get(action.cardIds[0])?.counter;
+  const combo = action.comboId ? rules.combos[action.comboId] : undefined;
+  if (action.comboId && combo && isWangZhaCombo(action.comboId, combo)) (game.tableFx ??= {}).card = "WangZha";
+  if (!action.comboId && action.cardIds[0] === "AddSodium") (game.tableFx ??= {}).card = "AddSodium";
+  const steps = action.comboId ? combo?.counter : registry.get(action.cardIds[0])?.counter;
   game.log.unshift(`${player.nickname} 用${action.description}抵挡加牌`);
   const exec: ExecContext = {
     game,
@@ -1574,6 +1582,10 @@ function runSteps(ctx: ExecContext): void {
       case "counter": {
         const add = evalNumber(ctx, step.add, "counter.add");
         for (const instance of resolveCounterTargets(game, ctx, step.target)) {
+          if (instance.cardId === "U" && step.name === "life" && add < 0) {
+            const group = game.zones.products.find((product) => product.cards.includes(instance));
+            if (group) ((game.tableFx ??= {}).radiation ??= []).push(group.id);
+          }
           instance.counters[step.name] = (instance.counters[step.name] ?? 0) + add;
         }
         break;
@@ -1718,6 +1730,7 @@ function runSteps(ctx: ExecContext): void {
         for (const id of [...ids]) {
           const instance = detachInstance(game, id);
           if (!instance) continue;
+          if (ctx.sourceCard === "Impurity") (game.tableFx ??= {}).revealed = instance.cardId;
           appendCustomRuntimeEvent(game, game.players.find((player) => player.id === ctx.actor), {
             category: "操作",
             operation: "效果出牌",
@@ -1772,6 +1785,7 @@ function runSteps(ctx: ExecContext): void {
       case "reactSweep": {
         const reagent = resolveReagent(ctx, step.reagent);
         if (!reagent) break;
+        if (ctx.sourceCard === "Enough") game.tableFx = { ...game.tableFx, card: "Enough", reagent };
         const swept = sweepReactiveIonsKinded(game, registry, reagent, ctx.actor, ctx.batchId);
         if (step.repeat === "stable") {
           for (let guard = 0; guard < CUSTOM_LIMITS.maxChainReactions; guard++) {
@@ -1828,6 +1842,7 @@ function runSteps(ctx: ExecContext): void {
         const seat = resolveTargetSeat(game, ctx, step.player);
         if (seat !== undefined) {
           game.players[seat].skipped = true;
+          if (ctx.sourceCard === "Ban") (game.tableFx ??= {}).skippedId = game.players[seat].id;
           game.log.unshift(`${playerName(game, ctx.actor)} 跳过 ${game.players[seat].nickname}`);
         }
         break;
@@ -2098,7 +2113,8 @@ export function enumerateCustomActions(game: CustomGameState, playerId: PlayerId
     return enumerateChoiceOptions(ctx, step).map((option) => ({
       id: customActionId({ kind: "choice", choiceId: game.pendingChoice!.choiceId, choiceValue: option.value }),
       kind: "choice" as const,
-      cardIds: [],
+      cardIds: ctx.sourceCard === "Enough" && step.op === "choose" && step.from === "self.hand" && step.mode === "kind+count" && step.where?.type === "ion"
+        ? [(option.value as { cardId: CardId }).cardId] : [],
       instanceIds: [],
       choiceId: game.pendingChoice!.choiceId,
       choiceValue: option.value,
@@ -2249,16 +2265,17 @@ export function enumerateCustomActions(game: CustomGameState, playerId: PlayerId
   return actions;
 }
 
-function customComboEnabled(rules: ResolvedCustomRules, comboId: string, combo: CustomComboDef): boolean {
-  if (rules.setup.allowWangZha !== false) return true;
-  const requiredIds = Object.keys(combo.requires);
-  const isWangZha = comboId === "WangZha" || (
+function isWangZhaCombo(comboId: string, combo: CustomComboDef): boolean {
+  return comboId === "WangZha" || (
     combo.displayName === "王炸"
-    && requiredIds.length === 2
+    && Object.keys(combo.requires).length === 2
     && combo.requires.Acid === 1
     && combo.requires.Alkali === 1
   );
-  return !isWangZha;
+}
+
+function customComboEnabled(rules: ResolvedCustomRules, comboId: string, combo: CustomComboDef): boolean {
+  return rules.setup.allowWangZha !== false || !isWangZhaCombo(comboId, combo);
 }
 
 function customCounterAnyFollowEnabled(def: { counterAnyFollow?: boolean; counter?: CustomStep[] }): boolean {
@@ -2390,6 +2407,7 @@ export function applyCustomAction(input: CustomGameState, playerId: PlayerId, in
     player.timeoutLimitMs = game.turnTimeLimitMs ?? TURN_MS;
   }
 
+  game.tableFx = {};
   const actionMeta = CUSTOM_ACTION_EVENT[action.kind];
   const logLengthBefore = game.log.length;
   const actionCards = action.instanceIds
@@ -2489,6 +2507,7 @@ function resolveCustomChoice(game: CustomGameState, registry: CustomCardRegistry
     const player = game.players.find((item) => item.id === ctx.actor);
     if (player) {
       const ids = player.hand.filter((item) => item.cardId === cardId).slice(0, count).map((item) => item.instanceId);
+      if (ctx.sourceCard === "Enough") game.log.unshift(`${player.nickname} 为足量打出 ${ids.length} 张 ${registry.displayName(cardId)}`);
       ctx.vars[step.as] = ids;
     }
   } else {
@@ -2534,6 +2553,7 @@ function resolveCustomSpecialPlay(game: CustomGameState, registry: CustomCardReg
 
 function resolveCustomOperationPlay(game: CustomGameState, registry: CustomCardRegistry, player: CustomPlayerState, action: CustomLegalAction): void {
   const cardId = action.cardIds[0];
+  (game.tableFx ??= {}).card = cardId;
   const def = registry.get(cardId);
   if (!def || (def.type !== "operation" && def.type !== "generic")) return;
   const [instance] = removeHandInstances(player, action.instanceIds);
@@ -2565,6 +2585,7 @@ function resolveCustomComboPlay(game: CustomGameState, registry: CustomCardRegis
   const rules = game.custom.rules as ResolvedCustomRules;
   const combo = action.comboId ? rules.combos[action.comboId] : undefined;
   if (!combo) return;
+  if (action.comboId && isWangZhaCombo(action.comboId, combo)) (game.tableFx ??= {}).card = "WangZha";
   const instances = removeHandInstances(player, action.instanceIds);
   game.log.unshift(`${player.nickname} 打出组合 ${instances.map((instance) => registry.displayName(instance.cardId)).join(" + ")}`);
   const entries = Object.entries(combo.requires).map(([cardId, count]) => ({ cardId, count }));

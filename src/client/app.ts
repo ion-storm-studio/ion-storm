@@ -6,14 +6,14 @@ import { chooseBotAction } from "../shared/bot.js";
 import { compoundFormulaHtml } from "../shared/formula.js";
 import { buildGameLogCsv, gameLogFileName } from "../shared/game-log.js";
 import type { LeaderboardEntry, LeaderboardResult } from "../shared/leaderboard.js";
-import { canDownloadWinMusic, canManageWinMusic, canPlayDownloadedWinMusic, canPlayWinMusic } from "../shared/music-access.js";
+// canManageWinMusic / canDownloadWinMusic / canPlayWinMusic / canPlayDownloadedWinMusic 的调用方
+// （renderWinMusicDialog）已搬到 dialogs.ts（S2），app.ts 不再直接使用这四个判定。
 import {
   DEFAULT_OPENING_EXCHANGE_SEC,
   DEFAULT_TURN_TIME_LIMIT_SEC,
   MAX_ROOM_TIME_LIMIT_SEC,
   MIN_ROOM_TIME_LIMIT_SEC,
   cleanCustomRoomBaseBet,
-  customInitialHandSizeMaximum,
   cleanRoomBaseBet,
   cleanRoomTimeLimitSec,
   duelMaxBaseBet,
@@ -26,16 +26,12 @@ import {
   type AdvancedAiLevel,
   type AdvancedAiRecommendation,
 } from "../shared/advanced-ai.js";
-import type { ActionIntent, AnyGameState, CardId, CardInstance, CustomActionIntent, GameState, PlayerProfile, UserRole } from "../shared/types.js";
+import type { ActionIntent, AnyGameState, CardId, CardInstance, CardKind, CustomActionIntent, GameState, PlayerProfile, UserRole } from "../shared/types.js";
 import { isCustomGame } from "../shared/types.js";
 import { applyRulesetAction, createRulesetGame, createRulesetRematch, enumerateRulesetActions, isCustomLegalAction, rulesetCurrentPlayer, type RulesetAction } from "../shared/ruleset.js";
 import { PLATFORM_PRESET } from "../shared/generated/custom-json.generated.js";
-import { canonicalCustomRulesHash, customDealHasAnyFill, customDealMinimumGlobalFill, customDeckForPlayerCount, customInitialHandForPlayerCount, customRulesSourceForRoom, customRulesSourceFromResolved, customUniformDealTemplate, defaultTopColor, defaultDisplayOrder, displayOrderComparator, effectiveDisplayOrder, materializeCustomCardFollowRules, requiredPlayersFromDeal, type CustomCardDef, type CustomComboDef, type CustomDealSeatRule, type CustomDisplay, type ResolvedCustomRules } from "../shared/custom-rules-types.js";
+import { canonicalCustomRulesHash, customDealHasAnyFill, customDealMinimumGlobalFill, customDeckForPlayerCount, customRulesSourceForRoom, customRulesSourceFromResolved, customUniformDealTemplate, defaultDisplayOrder, requiredPlayersFromDeal, type CustomCardDef, type CustomComboDef, type CustomDisplay, type ResolvedCustomRules } from "../shared/custom-rules-types.js";
 import {
-  customMaxBaseBetSummary,
-  customSettlementCapSummary,
-  defaultCustomModeLimits,
-  resolveCustomMaxBaseBet,
   setupPlayersRange,
   type CustomModeLimitGrant,
   type CustomModeLimits,
@@ -43,26 +39,171 @@ import {
   type CustomSettlementCapRule,
 } from "../shared/custom-limits.js";
 import { parseCustomRules } from "../shared/custom-rules-parser.js";
-import { stableStringify } from "../shared/stable-json.js";
 import rulesSpecMarkdown from "../../json/CUSTOM_GAME_JSON_SPEC.md?raw";
 import rulesTemplateJson from "../../json/custom-game-template.json?raw";
+// S0 地基：从 app.ts 拆出去的基础模块。全部是「行为零变化」的搬家，call site 一处没动。
+import { audio } from "./audio.js";
+// S1：卡牌渲染层。视觉分类 / 牌面公式 / 说明气泡 / 单张与整摞的按钮 HTML / 手牌排序分组。
+import { NEW_CARD_CATEGORIES, buildHandDisplayGroups, cardDescriptionAttributes, cardFormulaStyle, cardIdOf, cardVisual, cardVisualStyle, customCardDescription, handDisplayCompare, newCardCategoryDefaults, renderCard, renderHandStack, type NewCardCategory } from "./cards.js";
+import { installBridge } from "./context.js";
+import { copyText, cssEscape, escapeAttr, escapeHtml, fieldValue, inputValue, renderGameLog, selectValue, setSelectValue, textAreaValue, toast } from "./dom.js";
+import {
+  DEFAULT_THEME_COLOR,
+  cardDisplayName,
+  compoundFormulaFromCards,
+  customInitialHandSizeMax,
+  durationLabel,
+  editRoomBetHintText,
+  effectiveCustomMaxBaseBet,
+  effectiveMaxBaseBet,
+  formatAverage,
+  formatDate,
+  formatIonList,
+  formatIonTerm,
+  formatWinRate,
+  formulaHtml,
+  hasPlayerCountDeckOverrides,
+  invitationRoleIncludes,
+  isAdminUser,
+  isHexColor,
+  pad2,
+  productKindName,
+  removeCardsForDisplay,
+  requestKindLabel,
+  requestStatusLabel,
+  roleLabel,
+  sortReservedRoomCodes,
+  sortUsersForLeaderboard,
+  toLocalDateTime,
+  usersTotalPoints,
+} from "./format.js";
+// S1：起始界面动态牌面背景（常量 / 缓存 / 铺瓦片 / 挂载卸载）。本模块不读任何共享状态。
+import { ensureStartScreenBackground, resetStartScreenBackground } from "./start-background.js";
+// S4：出牌平移动画（手牌 → 溶液区随机落点）+ 溶液区物理循环。
+// 两者只通过「落点」这一个坐标衔接，而且落点在改状态**之前**就定好了：
+//   startPlayGhost() 建克隆体 + 算落点 → primeSolutionLanding(..., {hold:true}) → render()
+//   → attachSolutionMotion 把真实牌藏到落点上等着 → 克隆体落地 → releaseSolutionLanding 让它现身+漂移。
+import { capturePlayOrigin, startPlayGhost, type PlayGhost, type PlayOrigin } from "./play-anim.js";
+import { attachSolutionMotion, primeSolutionLanding, releaseSolutionLanding } from "./physics.js";
+import { attachProductsMotion } from "./products-physics.js";
+import { attachRemovalFx, DRAW_FLIGHT_MS, drawReadyAt, flightDelay, resetRemovalFx, trackRemovalFx } from "./removal-fx.js";
+import { bindModalDrag } from "./modal-drag.js";
+import { prepareHandInsertion } from "./hand-insert.js";
+import { attachTableFx, previewZones, resetTableFx, REVEAL_MS, trackTableFx } from "./table-fx.js";
+import { cancelReactionFx, flushReactionFx, startReactionFx, type ReactionFxKind } from "./reaction-fx.js";
+// S2：设置弹窗（常规设置 / 用户管理 / 工单管理）。状态全部走 context 的桥，HTML 未改动。
+import { renderSettingsModal } from "./settings.js";
+// S2：DialogState 弹窗渲染器。renderDialog() 的分派仍在本文件；邀请码/激活码弹窗已在 S3 搬去
+// admin-codes.ts，规则编辑器（S3 后半）之后也会搬走，等全部落位再把 dispatcher 整体挪进 dialogs.ts。
+import {
+  duelLimitForDisplay,
+  renderBulkGrantPointsDialog,
+  renderDeleteUserDialog,
+  renderDisableUserDialog,
+  renderEditRoomDialog,
+  renderEditUserDialog,
+  renderKickPlayerDialog,
+  renderLeaveRoomDialog,
+  renderLogoutDialog,
+  renderPermissionsDialog,
+  renderProfileDialog,
+  renderRequestDialog,
+  renderReservedRoomCodesDialog,
+  renderReviewTicketDialog,
+  renderRoomEditNoticeDialog,
+  renderTaxSettingsDialog,
+  renderWinMusicDialog,
+} from "./dialogs.js";
+// S3：邀请码 / 激活码管理弹窗与积分红包、兑换、删除确认。状态同样全走 context 的桥。
+import {
+  renderActivationModal,
+  renderDeleteCodeDialog,
+  renderEditActivationDialog,
+  renderEditInviteDialog,
+  renderInviteModal,
+  renderPointDistributionDialog,
+  renderRedeemActivationCustomDialog,
+  renderRedeemActivationDialog,
+} from "./admin-codes.js";
+// S3 后半：规则编辑器 / 规则摘要 / 显示顺序 / 新建卡牌 / 自定义模式设置。
+// 事件处理器还要用的草稿操作函数（hasPlayerSpecific* / setUniformDealTemplate /
+// updateVisualDealRule / draftDisplayOrder 等）也住在那边，所以这里反向 import 回来。
+import {
+  draftDisplayOrder,
+  hasPlayerSpecificDeck,
+  hasPlayerSpecificDealOrInitialHand,
+  hasPlayerSpecificInitialHand,
+  renderCustomPresetsDialog,
+  renderRulesCardCreateDialog,
+  renderRulesDisplayOrderDialog,
+  renderRulesEditorDialog,
+  renderViewRoomRulesDialog,
+  setUniformDealTemplate,
+  stopUsingUniformDeal,
+  updateVisualDealRule,
+  visualDeckEditorLocked,
+} from "./rules-editor.js";
+// S4 批次一：网络传输层（设备 id / 浏览器指纹 / 请求头 / 响应解析 / http* 四个动词）。
+// 设备 id 与浏览器指纹改由 online.ts 自己持有，本地不再有这两个常量。
+import { authHeaders, closeSocket, connectSocket, httpDelete, httpGet, httpPatch, httpPost, sendOnlineMessage, startHeartbeat, startReconcilePolling, stopOnlineTimers } from "./online.js";
+// 所有本地类型已外迁到 types.ts（S0 收尾）。只有两个依赖运行时值的类型留在本文件：
+// SeatView（ReturnType<typeof currentSeats>）和 NewCardCategory（type NewCardCategory 已经
+// 跟着 NEW_CARD_CATEGORIES 一起搬到 cards.ts，本文件改为从那里 import type）。
+import type {
+  ActivationCode,
+  ActivationModal,
+  ActivationNicknameColorMode,
+  ActivationTitleMode,
+  ActivationUsePolicy,
+  ActionChoiceModal,
+  AuthModal,
+  CardVisual,
+  ClientGame,
+  CreditsModal,
+  CustomLimitKind,
+  CustomPresetFull,
+  CustomPresetMeta,
+  DealFlyMeasurement,
+  DealTargetPoint,
+  DialogState,
+  DrawAnimation,
+  RemovalOrigin,
+  DuelLimitPeriod,
+  DuelLimitRule,
+  HandDisplayGroup,
+  InteractionSnapshot,
+  InteractiveElementState,
+  InvitationCode,
+  InviteModal,
+  JoinModal,
+  LeaderboardModal,
+  LuckyModal,
+  ModalState,
+  PermissionRule,
+  PermissionsSnapshot,
+  PlayerDeckOverride,
+  ProfileModal,
+  ProtectedAction,
+  PublicUser,
+  RoomBetHintContent,
+  RoomEditNotice,
+  RoomSummary,
+  RulesDraft,
+  RulesEditorTab,
+  ServerPayload,
+  SettingsModal,
+  SettingsTab,
+  SetupModal,
+  TaxSettings,
+  UserRequestView,
+  WinMusicManifestEntry,
+} from "./types.js";
 
-type ClientGame = AnyGameState;
 
-function cardIdOf(card: CardId | CardInstance): CardId {
-  return typeof card === "string" ? card : card.cardId;
-}
 
 function activeSeat() {
   return game ? rulesetCurrentPlayer(game) : undefined;
 }
-
-const CUSTOM_CARD_TYPE_LABELS: Record<CustomCardDef["type"], string> = {
-  ion: "离子",
-  operation: "操作",
-  special: "特殊",
-  generic: "通用",
-};
 
 const customRulesCache = new Map<string, ResolvedCustomRules>();
 const customRulesLoadRequests = new Map<string, Promise<ResolvedCustomRules>>();
@@ -71,12 +212,7 @@ const customRulesPrepareRequests = new Map<string, Promise<void>>();
 const customRuleAudioPreloads = new Map<string, Map<string, HTMLAudioElement>>();
 const CUSTOM_RULES_BROWSER_CACHE = "ion-storm-custom-rules-v1";
 
-function sortReservedRoomCodes(codes: readonly string[]): string[] {
-  return [...codes].sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
-}
 
-type CustomPresetMeta = { id: string; displayName: string; enabled: boolean; updatedAt: number };
-type CustomPresetFull = CustomPresetMeta & { sourceDocument: unknown; createdAt: number };
 let customPresetsSnapshot: CustomPresetFull[] | undefined;
 let enabledCustomPresets: CustomPresetMeta[] = [];
 let enabledCustomPresetsLoading = false;
@@ -97,6 +233,12 @@ async function loadEnabledCustomPresets(force = false): Promise<void> {
   } finally {
     enabledCustomPresetsLoading = false;
   }
+  // 本地/联机弹窗只在切到「自定义模式」后才读得到这份列表（见 customSourceField），经典模式下
+  // 它渲染不出任何差异。而 openSetupModal 是「先 render、预设异步返回后又 render 一次」：
+  // 第二次 render 会重建整块 DOM，让刚播放的弹窗入场动画直接失效（此时 #app.modal-entering
+  // 已置位，新建的 .modal 拿不到动画类，动画等于没播）。所以这种无可见差异的重渲染直接跳过；
+  // 用户切到自定义模式时，那次 change 事件自己会 render（见 #modalRuleset 的监听）。
+  if (!force && (modal?.kind === "local" || modal?.kind === "online") && modal.ruleset !== "custom") return;
   render();
 }
 
@@ -117,11 +259,6 @@ async function loadEnabledCustomPresetRules(id: string): Promise<ResolvedCustomR
 function customRulesOf(target: AnyGameState | undefined | null): ResolvedCustomRules | undefined {
   if (!target || !isCustomGame(target)) return undefined;
   return (target.custom as { rules?: ResolvedCustomRules }).rules;
-}
-
-function hasPlayerCountDeckOverrides(rules: { deck?: { byPlayers?: unknown } } | undefined): boolean {
-  const overrides = rules?.deck?.byPlayers;
-  return Boolean(overrides && typeof overrides === "object" && !Array.isArray(overrides) && Object.keys(overrides).length > 0);
 }
 
 function currentRoomCustomRules(): ResolvedCustomRules | undefined {
@@ -156,57 +293,7 @@ function ensureCustomRulesLoaded(code: string, snapshot: AnyGameState): void {
   })();
 }
 
-type CardVisual = { cls: string; formula: string; kind: string; topColor?: string; ionColor?: string };
 
-function cardVisual(id: CardId): CardVisual {
-  const rules = customRulesOf(game);
-  if (rules) {
-    const def = rules.cards[id];
-    if (def) {
-      const charge = def.type === "ion" && def.charge ? ` · ${def.charge > 0 ? "+" : ""}${def.charge}` : "";
-      return {
-        cls: `custom-${def.type}`,
-        formula: escapeHtml(def.displayName),
-        kind: `${CUSTOM_CARD_TYPE_LABELS[def.type]}${charge}`,
-        topColor: defaultTopColor(def),
-        ionColor: def.type === "ion" ? def.color : undefined,
-      };
-    }
-    return { cls: "custom-generic", formula: escapeHtml(id), kind: "未知" };
-  }
-  const def = CARDS[id];
-  return {
-    cls: def?.kind ?? "function",
-    formula: formulaHtml(id),
-    kind: `${kindName(def?.kind)}${def?.charge ? ` · ${def.charge > 0 ? "+" : ""}${def.charge}` : ""}`,
-  };
-}
-
-function cardVisualStyle(visual: CardVisual): string {
-  const parts: string[] = [];
-  if (visual.topColor) parts.push(`--card-top-color:${visual.topColor}`);
-  return parts.length ? ` style="${parts.join(";")}"` : "";
-}
-
-function cardFormulaStyle(id: CardId, visual: CardVisual): string {
-  if (visual.ionColor) return ` style="color:${escapeAttr(visual.ionColor)}"`;
-  return game && isCustomGame(game) ? "" : coloredIonStyle(id);
-}
-
-function customCardDescription(id: CardId): string | undefined {
-  const rules = customRulesOf(game);
-  if (!rules || Object.prototype.hasOwnProperty.call(CARDS, id)) return undefined;
-  const def = rules.cards[id];
-  if (!def || def.type === "ion" || !def.description?.trim()) return undefined;
-  return def.description.trim();
-}
-
-function cardDescriptionAttributes(id: CardId, key: string): string {
-  const description = customCardDescription(id);
-  return description
-    ? ` data-card-description="${escapeAttr(description)}" data-card-description-key="${escapeAttr(key)}"`
-    : "";
-}
 
 function isTouchInputDevice(): boolean {
   return navigator.maxTouchPoints > 0 || window.matchMedia("(hover: none), (pointer: coarse)").matches;
@@ -452,413 +539,18 @@ function blankRulesDraft(): RulesDraft {
   };
 }
 
-function draftOrderCompare(draft: RulesDraft): (a: string, b: string) => number {
-  return displayOrderComparator({ cards: draft.cards, display: draft.display });
-}
-
-function draftDisplayOrder(draft: RulesDraft): string[] {
-  return effectiveDisplayOrder({ cards: draft.cards, display: draft.display });
-}
-
-function customCardCategoryKey(def: CustomCardDef): string {
-  return def.type === "ion" ? (def.charge < 0 ? "anion" : "cation") : def.type;
-}
-
-function customCardCategoryLabel(def: CustomCardDef): string {
-  if (def.type === "ion") return def.charge < 0 ? "阴离子" : "阳离子";
-  return CUSTOM_CARD_TYPE_LABELS[def.type];
-}
-
-const NEW_CARD_CATEGORIES = ["cation", "anion", "operation", "special", "generic"] as const;
-type NewCardCategory = (typeof NEW_CARD_CATEGORIES)[number];
-const NEW_CARD_CATEGORY_LABELS: Record<NewCardCategory, string> = {
-  cation: "阳离子",
-  anion: "阴离子",
-  operation: CUSTOM_CARD_TYPE_LABELS.operation,
-  special: CUSTOM_CARD_TYPE_LABELS.special,
-  generic: CUSTOM_CARD_TYPE_LABELS.generic,
-};
-
-function newCardCategoryDefaults(category: NewCardCategory): { type: CustomCardDef["type"]; charge?: number; color: string } {
-  const base = category === "cation"
-    ? ({ type: "ion", charge: 1 } as CustomCardDef)
-    : category === "anion"
-      ? ({ type: "ion", charge: -1 } as CustomCardDef)
-      : ({ type: category } as CustomCardDef);
-  return { type: base.type, charge: base.type === "ion" ? base.charge : undefined, color: defaultTopColor(base) };
-}
-
-function renderDisplayOrderItem(def: CustomCardDef | undefined, id: string, index: number, options: { draggable?: boolean } = {}): string {
-  const color = def ? defaultTopColor(def) : "#c3cad1";
-  const category = def ? customCardCategoryKey(def) : "unknown";
-  const draggable = Boolean(options.draggable);
-  return `<div class="display-order-item ${draggable ? "" : "readonly"}" ${draggable ? `draggable="true" data-card-id="${escapeAttr(id)}"` : ""}><span class="order-color" style="background:${escapeAttr(color)}"></span>${draggable ? `<span class="drag-handle">☰</span>` : ""}<span class="order-index">${index + 1}</span><span class="order-name">${escapeHtml(def?.displayName ?? id)}</span><small class="order-cat cat-${escapeAttr(category)}">${escapeHtml(def ? customCardCategoryLabel(def) : "未定义")}</small></div>`;
-}
-
-const LOG_ION_FORMATS = Object.keys(FORMULA_HTML)
-  .filter((card) => isIon(card))
-  .map((card) => ({ label: LABELS[card], html: FORMULA_HTML[card] }))
-  .sort((a, b) => b.label.length - a.label.length);
-
-const WEBSOCKET_HEARTBEAT_INTERVAL_MS = 2_000;
-const WEBSOCKET_RECONCILE_INTERVAL_MS = 5_000;
-const WEBSOCKET_RETRY_INTERVAL_MS = 10_000;
-const HTTP_FALLBACK_POLL_INTERVAL_MS = 6_000;
-const HTTP_POLL_HIDDEN_MIN_DELAY_MS = 20_000;
-const HTTP_POLL_PLAYING_MIN_DELAY_MS = 5_000;
-const HTTP_POLL_LOBBY_MIN_DELAY_MS = 10_000;
-const HTTP_PRESENCE_SYNC_INTERVAL_MS = 20_000;
-
-type PublicUser = {
-  id: string;
-  username: string;
-  nickname: string;
-  role: UserRole;
-  color: string;
-  nicknameColor: string;
-  title?: string;
-  subtitle?: string;
-  hasAdvancedPerk: boolean;
-  superAdmin: boolean;
-  adminPermanent: boolean;
-  advancedPermanent: boolean;
-  adminExpiresAt?: string;
-  advancedExpiresAt?: string;
-  advancedAiAccess?: boolean;
-  advancedAiPermanent?: boolean;
-  advancedAiExpiresAt?: string;
-  taxRatePercent?: number;
-  gamesPlayed: number;
-  gamesWon: number;
-  todayGamesPlayed: number;
-  todayGamesWon: number;
-  todayGamePointsDelta: number;
-  inviteCodeUsed?: string;
-  lastLoginAt?: number;
-  points: number;
-  disabledUntil?: string;
-  disabledPermanent: boolean;
-  disabled: boolean;
-  hideFromLeaderboardWhileDisabled: boolean;
-  leaderboardHiddenUntil?: string;
-  leaderboardHiddenPermanent: boolean;
-  hiddenFromLeaderboard: boolean;
-  nicknameChangeDisabled: boolean;
-  permissions: PermissionRule;
-  permissionOverride?: Partial<PermissionRule>;
-  permissionOverrideExpiresAt?: string;
-  permissionOverridePermanent?: boolean;
-  customModeLimits: CustomModeLimits;
-  customModeLimitOverride?: CustomModeLimitGrant;
-  customModeLimitOverrideExpiresAt?: string;
-  customModeLimitOverridePermanent?: boolean;
-  hasWinMusic: boolean;
-  /** Only exposed for the account itself and authorized managers. */
-  reservedRoomCodes?: string[];
-  createdAt: number;
-  updatedAt: number;
-};
-
-type DuelLimitPeriod = "none" | "hour" | "day" | "week" | "unlimited";
-type DuelLimitRule = { period: DuelLimitPeriod; count: number | null };
-
-type PermissionRule = {
-  exchangeMin: number;
-  exchangeMax: number | null;
-  canCreateZeroBaseBet: boolean;
-  maxBaseBet: number | null;
-  duelLimit: DuelLimitRule;
-};
-
-type RoomSummary = {
-  code: string;
-  revision?: number;
-  status: string;
-  baseBet?: number;
-  rulesetMode?: "classic" | "custom";
-  customRulesHash?: string | null;
-  customPresetId?: string | null;
-  customPresetRevision?: number | null;
-  roomCodeMode?: "custom" | "reserved";
-  roomCodeKind?: "custom" | "reserved";
-  codeKind?: "custom" | "reserved";
-  isReservedRoomCode?: boolean;
-  initialHandSize?: number | null;
-  turnTimeLimitSec?: number | null;
-  openingExchangeSec?: number | null;
-  duelMode?: boolean;
-  duelKeepAvailable?: boolean;
-  capacity: number;
-  creatorAccountId: string;
-  bankerPlayerId?: string;
-  roomGamesPlayed?: Record<string, number>;
-  roomGamesWon?: Record<string, number>;
-  editNotice?: RoomEditNotice;
-  players: Array<{
-    id: string;
-    nickname: string;
-    accountId?: string;
-    profile?: PlayerProfile;
-    online: boolean;
-    bot?: boolean;
-    botOwnerId?: string;
-    seat: number;
-    handCount: number;
-    timeoutLimitMs: number;
-    timeoutStreak: number;
-    forcedAutoplay: boolean;
-    canOpeningExchange?: boolean;
-    openingExchangeDone?: boolean;
-    openingExchangeMin?: number;
-    openingExchangeMax?: number | null;
-    openingExchangeWindowMs?: number;
-    readyToStart?: boolean;
-  }>;
-};
-type RoomEditNotice = {
-  id: string;
-  capacity: number;
-  baseBet: number;
-  initialHandSize?: number | null;
-  turnTimeLimitSec?: number | null;
-  openingExchangeSec?: number | null;
-  updatedByNickname: string;
-  updatedAt: number;
-  recipientPlayerIds: string[];
-  problems?: string[];
-};
-
-type SetupModal = {
-  kind: "local" | "online";
-  ruleset: "classic" | "custom";
-  playerCount: number;
-  botCount: number;
-  baseBet: number;
-  initialHandSize: string;
-  turnTimeLimit: string;
-  openingExchangeTime: string;
-  roomCodeMode?: "custom" | "reserved";
-  roomCode?: string;
-  customRules?: ResolvedCustomRules;
-  customPresetId?: string;
-  /** A selected server preset was opened in the local editor. Submit its edited snapshot, not the preset id. */
-  customPresetEdited?: boolean;
-  customBlank?: boolean;
-  customPresetLoading?: boolean;
-  error?: string;
-};
-type JoinModal = { kind: "join"; code: string; error?: string };
-type AuthModal = { kind: "auth"; mode: "login" | "register"; username: string; inviteCode?: string; reservedRoomCode?: string; error?: string };
-type ActionChoiceModal = {
-  kind: "actions";
-  title: string;
-  titleHtml?: string;
-  actions: RulesetAction[];
-  forced?: boolean;
-  drawPrompt?: boolean;
-  submitting?: boolean;
-  stateRevision?: number;
-};
-type CreditsModal = { kind: "credits" };
-type ModalState = SetupModal | JoinModal | AuthModal | ActionChoiceModal | CreditsModal | null;
-type InvitationCode = {
-  code: string;
-  remainingUses: number | null;
-  expiresAt?: string;
-  role: UserRole;
-  initialPoints: number;
-  initialTitle?: string;
-  initialNicknameColor?: string;
-  permissions?: Partial<PermissionRule>;
-  customModeLimits?: CustomModeLimitGrant;
-  reservedRoomCodeMode?: "user-input" | "random";
-  adminDurationMs?: number | null;
-  advancedDurationMs?: number | null;
-  adminExpiresAt?: string;
-  advancedExpiresAt?: string;
-  adminPermanent?: boolean;
-  advancedPermanent?: boolean;
-  advancedAiDurationMs?: number | null;
-  advancedAiExpiresAt?: string;
-  taxRatePercent?: number | null;
-  usePolicy?: "unlimited" | "global-total" | "global-window";
-  maxUses?: number;
-  windowMs?: number;
-  registrations?: Array<{ userId: string; usedAt: number }>;
-  createdAt: number;
-  updatedAt: number;
-};
-type ActivationUsePolicy = "unlimited" | "global-total" | "per-user-total" | "global-window" | "per-user-window";
-type ActivationTitleMode = "default" | "fixed" | "user-custom";
-type ActivationNicknameColorMode = ActivationTitleMode;
-type ActivationCode = {
-  code: string;
-  kind?: "standard" | "point-distribution";
-  usePolicy: ActivationUsePolicy;
-  maxUses: number;
-  distributionMode?: "random" | "equal";
-  totalPoints?: number;
-  windowMs?: number;
-  expiresAt?: string;
-  points: number;
-  requireNonNegativeBalance?: boolean;
-  titleMode?: ActivationTitleMode;
-  title?: string;
-  nicknameColorMode?: ActivationNicknameColorMode;
-  nicknameColor?: string;
-  adminDurationMs?: number | null;
-  advancedDurationMs?: number | null;
-  adminExpiresAt?: string;
-  advancedExpiresAt?: string;
-  advancedAiDurationMs?: number | null;
-  advancedAiExpiresAt?: string;
-  taxRatePercent?: number | null;
-  permissionDurationMs?: number | null;
-  permissions?: Partial<PermissionRule>;
-  customModeLimitDurationMs?: number | null;
-  customModeLimits?: CustomModeLimitGrant;
-  reservedRoomCodeMode?: "user-input" | "random";
-  redemptions: Array<{ userId: string; usedAt: number; points?: number }>;
-  createdAt: number;
-  updatedAt: number;
-};
-type UserRequestView = {
-  id: string;
-  kind: "ticket" | "unban" | "nickname" | "security";
-  fromUserId: string;
-  text: string;
-  privateToSuperAdmin: boolean;
-  requestedNickname?: string;
-  status: "open" | "approved" | "replied" | "ignored";
-  reply?: string;
-  replyUserId?: string;
-  createdAt: number;
-  repliedAt?: number;
-  securityLogId?: string;
-  securitySubject?: string;
-  banSnapshot?: {
-    disabledAt?: number;
-    disabledUntil?: string;
-    disabledPermanent?: boolean;
-    disabledBy?: string;
-  };
-};
-type WinMusicManifestEntry = {
-  userId: string;
-  fileName: string;
-  mimeType: string;
-  size: number;
-  sha1: string;
-  sha256: string;
-};
-type ProtectedAction =
-  | { kind: "update-user"; userId: string; patch: Record<string, unknown> }
-  | { kind: "delete-user"; userId: string }
-  | { kind: "upload-music"; userId: string; file: File; durationSeconds: number }
-  | { kind: "delete-music"; userId: string };
-type RulesEditorTab = "cards" | "deck" | "deal" | "display" | "basic" | "json";
-type PlayerDeckOverride = {
-  cards?: Record<string, number>;
-  deal?: CustomDealSeatRule[];
-};
-type RulesDraft = {
-  version: 4;
-  name: string;
-  displayName?: string;
-  description?: string;
-  setup: Record<string, unknown>;
-  cards: Record<string, CustomCardDef>;
-  combos: Record<string, CustomComboDef>;
-  deck: { cards: Record<string, number>; deal?: CustomDealSeatRule[]; byPlayers?: Record<string, PlayerDeckOverride> };
-  display?: CustomDisplay;
-};
-type DialogState =
-  | { kind: "edit-user"; userId: string; error?: string }
-  | { kind: "disable-user"; userId: string; error?: string }
-  | { kind: "delete-user"; userId: string; error?: string }
-  | { kind: "edit-invite"; code?: string; error?: string }
-  | { kind: "delete-invite"; code: string; error?: string }
-  | { kind: "edit-activation"; code?: string; error?: string }
-  | { kind: "edit-point-distribution"; code?: string; error?: string }
-  | { kind: "bulk-grant-points"; selectedUserIds?: string[]; error?: string }
-  | { kind: "delete-activation"; code: string; error?: string }
-  | { kind: "redeem-activation"; error?: string }
-  | {
-    kind: "redeem-activation-custom";
-    code: string;
-    titleMode: ActivationTitleMode;
-    nicknameColorMode: ActivationNicknameColorMode;
-    reservedRoomCodeMode?: "user-input" | "random";
-    error?: string;
-  }
-  | { kind: "permissions"; error?: string }
-  | { kind: "tax-settings"; error?: string }
-  | { kind: "request"; error?: string }
-  | { kind: "review-ticket"; requestId: string; error?: string }
-  | { kind: "kick-player"; playerId: string; error?: string }
-  | { kind: "leave-room"; local: boolean; error?: string }
-  | { kind: "edit-room"; error?: string }
-  | { kind: "view-room-rules"; selectedCardId?: string }
-  | {
-    kind: "rules-editor";
-    target: "create" | "edit-room";
-    tab: RulesEditorTab;
-    draft: RulesDraft;
-    deckFilter: "all" | CustomCardDef["type"];
-    selectedCardId?: string;
-    jsonRevision?: number;
-    error?: string;
-  }
-  | { kind: "rules-display-order"; editor: Extract<DialogState, { kind: "rules-editor" }>; order: string[] }
-  | { kind: "rules-card-create"; editor: Extract<DialogState, { kind: "rules-editor" }>; error?: string }
-  | { kind: "room-edit-notice"; notice: RoomEditNotice }
-  | { kind: "reserved-room-codes"; userId: string; codes?: string[]; editingCode?: string; error?: string }
-  | { kind: "custom-presets"; error?: string; form?: { id?: string; displayName: string; source: string }; previewResult?: string }
-  | { kind: "win-music"; userId: string }
-  | { kind: "confirm-logout" }
-  | null;
-type DrawAnimation = {
-  id: string;
-  seatId: string;
-  count: number;
-  opening: boolean;
-  startedAt: number;
-  duration: number;
-};
-type InteractiveElementState = {
-  key: string;
-  value?: string;
-  checked?: boolean;
-  open?: boolean;
-  scrollTop?: number;
-  scrollLeft?: number;
-  selectionStart?: number | null;
-  selectionEnd?: number | null;
-  selectionDirection?: "forward" | "backward" | "none" | null;
-};
-type InteractionSnapshot = {
-  scope: string;
-  elements: InteractiveElementState[];
-  activeKey?: string;
-  windowX: number;
-  windowY: number;
-};
-
 const app = document.querySelector<HTMLDivElement>("#app")!;
-const audio = createAudio();
 const WIN_MUSIC_CACHE_NAME = "ion-storm-win-music-v1";
-const DEVICE_ID_KEY = "ionStormDeviceId";
-const deviceId = ensureDeviceId();
-const browserFingerprint = buildBrowserFingerprint();
+
 let game: ClientGame | undefined;
 let room: RoomSummary | undefined;
 let duelCooldownUntil = 0;
-let socket: WebSocket | undefined;
 let selfId = localStorage.getItem("ionStormPlayerId") ?? "";
 let authToken = localStorage.getItem("ionStormAuthToken") ?? "";
 let currentUser: PublicUser | undefined;
 let selectedCard: CardId | "all" = "all";
 let selectedHandIndex: number | null = null;
+let enoughHand: { key: string; options: Map<CardId, RulesetAction[]>; card?: CardId; index: number } | undefined;
 let mode: "local" | "online" = "local";
 let timerInterval = 0;
 let lastBotTurn = "";
@@ -867,21 +559,38 @@ let dialog: DialogState = null;
 let managedUsers: PublicUser[] = [];
 let userPageError = "";
 let invitations: InvitationCode[] = [];
-let invitePageError = "";
-let permissionsSnapshot: { rolePermissions: Record<UserRole, PermissionRule>; userPermissions: Record<string, Partial<PermissionRule>> } | undefined;
+let inviteModalError = "";
+let permissionsSnapshot: PermissionsSnapshot | undefined;
 let customModeLimitsSnapshot: CustomModeLimits | undefined;
 const reservedRoomCodesByUser = new Map<string, string[]>();
-let taxSettings: { taxRatePercent: number; taxWinnerPointsThreshold?: number } | undefined;
+let taxSettings: TaxSettings | undefined;
 let activationCodes: ActivationCode[] = [];
 let activationRegisteredUserCount = 0;
-let activationPageError = "";
+let activationModalError = "";
 let requests: UserRequestView[] = [];
 let requestSeenThrough = 0;
 let ticketPageError = "";
 let leaderboard: LeaderboardResult | undefined;
 let leaderboardError = "";
 let passwordConfirm: { action: ProtectedAction; error?: string } | null = null;
+/**
+ * 浮层层级计数 = 本次渲染真正输出到页面上的浮层数（modal / dialog / 确认密码 / 开局换牌 / 终局 五层）。
+ * 入场动画只在「层级比上一次渲染更高」时播，所以关掉子弹窗、父弹窗重新露出来时不会重播。
+ * 每次 render() 按实际输出的层数重算，而不是在各处 open/close 手动 modalDepth++ / --：
+ * 全项目有一百多处 `modal = …` / `dialog = …` / `passwordConfirm = …` 赋值（开启、关闭、改字段），
+ * 手动记账漏一处计数就漂了，以后新加的弹窗也必然漏。重算出来的值与手动记账完全等价，且不会漂。
+ */
+let modalDepth = 0;
 let accountMenuOpen = false;
+/** 「管理 ▾」下拉是否展开：顶栏右侧只留 用户 / 排行榜 / 设置，联机/建房操作全收进这个菜单。 */
+let topMenuOpen = false;
+/** 顶栏中间「倒计时 + ▾」那个状态下拉是否展开：原来平铺的那一排状态胶囊全收在它里面。 */
+let statusMenuOpen = false;
+// 设置弹窗的当前页签。原来的「用户管理」「工单管理」独立页面已并入设置弹窗，靠这个变量切换内容。
+let currentSettingsTab: SettingsTab = "general";
+// 主题色是纯本地偏好：只写 CSS 变量，不参与任何服务端状态，也不进入 render 快照。
+// 默认色 DEFAULT_THEME_COLOR 已搬到 format.ts（settings.ts 也要用，见那边的说明）。
+let themeColor = normalizeThemeColor(localStorage.getItem("ionStormThemeColor") ?? "");
 let pendingOnlineBots = 0;
 let dismissedWinnerId = "";
 let waitingForOnlineRematch = false;
@@ -891,17 +600,12 @@ let animatedDrawCounts = new Map<string, number>();
 let dealAnimationUntil = 0;
 let landingAnimationUntil = 0;
 let drawAnimations: DrawAnimation[] = [];
-let pollInterval = 0;
-let reconcileInterval = 0;
-let heartbeatInterval = 0;
-let httpFallback = false;
-let websocketFallbackTimer = 0;
-let websocketRetryTimer = 0;
-let roomStatePollPromise: Promise<void> | undefined;
+let insertion: { animation: DrawAnimation; groups: ReturnType<typeof buildHandDisplayGroups>; first: number } | undefined;
+// 飞牌动画的定位状态：见 DealFlyMeasurement / applyDrawAnimationTargets。
+let dealFlyMeasurements = new Map<string, DealFlyMeasurement>();
+let dealFlyKeySeq = 0;
 let refreshPending = false;
 let lastRefreshRequestId = "";
-let lastRoomStatePollAt = 0;
-let lastPresenceSyncAt = 0;
 let localBotTimer = 0;
 let localBotDeadline = 0;
 let dealAnimationTimer = 0;
@@ -919,6 +623,30 @@ const winMusicPrefetches = new Map<string, Promise<void>>();
 let storagePersistenceRequested = false;
 let openingExchangeTimer = 0;
 let cardClickTimer = 0;
+// 卡牌尺寸的 resize 状态（见 updateCardSizes / handleCardSizeResize，函数在本文件下半部分）：
+//   cardSizeResizeTimer  150ms 防抖的定时器 id —— 拖动窗口时 resize 一帧能来好几次，
+//                        每次都重建物理循环太浪费，合并到安静下来之后再做。
+//   cardSizeResizeBound  resize 监听只装一次。
+// 这两个必须是**模块级**变量，而且只能声明在这个全局状态区：bind() 在模块顶层那次 render()
+// 里就会被调用（→ bindCardSizeResize() 会读 cardSizeResizeBound），写到文件下半部分就会撞 TDZ 白屏。
+let cardSizeResizeTimer = 0;
+let cardSizeResizeBound = false;
+// 出牌平移动画的模块级状态。**必须声明在文件顶部这个全局状态区**：render() 在模块顶层
+// （本文件下半部分 applyThemeColor 之后的那句 render()）就会被执行一次，写在下面会撞 TDZ 白屏。
+//   playOriginElement：玩家最后点下的那张手牌的快照（见 play-anim.ts 的 capturePlayOrigin），
+//     取一次就清空；快照里带矩形 + 深拷贝，所以中间被整页重渲染换掉也不影响起飞。
+// 其余动画状态（克隆体 / 落点 / 等待落地）都在各自模块里，这里只剩这一个「点牌手势」的痕迹。
+let playOriginElement: PlayOrigin | null = null;
+/** 「打出一张牌」这个基础动作，和会不会发生反应无关。 */
+const PLAY_FROM_HAND_KINDS: readonly string[] = ["play-ion", "play-special", "play-function", "play-operation", "play-combo"];
+// 手牌操作窗的开关都走局部 DOM（renderCardActionFlyout / hideCardActionFlyout），
+// 刻意不调用 render()——点一张牌就全量重建整块 #app 会明显卡顿。
+// 代价是 #app 的 innerHTML 一换窗子就没了，所以 render() 里在赋值之后把这几个变量一并清空（见 app.innerHTML 那几行）。
+let cardActionFlyout: { card: CardId; index: number } | null = null;
+let cardActionFlyoutAnchor: HTMLElement | null = null;
+let cardActionFlyoutActions: RulesetAction[] = [];
+let cardActionFlyoutBound = false;
+let logOpen = false;
 let activeTouchCardDescriptionKey = "";
 let modalActionSubmissionTimer = 0;
 let openingSelectionKey = "";
@@ -950,6 +678,96 @@ function moveToRoomUrl(code: string, replace = false): void {
   history[replace ? "replaceState" : "pushState"]({}, "", target);
 }
 
+/**
+ * 浮层的历史记录：每开一层浮层就往历史里压一条「地址和当前完全一样」的记录——地址栏不会变，
+ * 但返回键能一层层往回关（编辑邀请码 → 邀请码管理 → 主界面），而不是直接离开页面。
+ * 手动关掉浮层后把多出来的记录回退掉，免得返回键要按好几次才有反应。
+ * 记录里带一个标记，用来判断「当前这条历史记录是不是我们压的」。
+ */
+const overlayHistoryFlag = "ionStormOverlay";
+let overlayHistoryDepth = 0;
+/** 我们自己发起的回退条数（退一条就少一条），回到 popstate 里只销账、不再关浮层。 */
+let overlayHistoryBackPending = 0;
+let overlayHistoryUnwindQueued = false;
+
+/** 需要几条浮层记录：只有能关掉的层才算（开局换牌 / 终局是游戏托管的全屏层，返回键不该关掉它们）。 */
+function overlayHistoryDesired(): number {
+  return (modal ? 1 : 0) + (dialog ? 1 : 0) + (passwordConfirm ? 1 : 0);
+}
+
+function atOverlayHistoryEntry(): boolean {
+  return (history.state as Record<string, unknown> | null)?.[overlayHistoryFlag] === true;
+}
+
+/** 让历史记录条数跟上当前浮层层数（开一层压一条；关掉后多出来的回退掉）。 */
+function syncOverlayHistory(): void {
+  while (overlayHistoryDepth < overlayHistoryDesired()) {
+    try {
+      history.pushState({ [overlayHistoryFlag]: true }, "", location.href);
+    } catch {
+      // 个别浏览器会限制 pushState 的频率（Safari）：拿不到记录就当没有这个功能，
+      // 不能让异常把整次渲染带崩。
+      return;
+    }
+    overlayHistoryDepth += 1;
+  }
+  if (overlayHistoryDepth > overlayHistoryDesired() && !overlayHistoryUnwindQueued) {
+    overlayHistoryUnwindQueued = true;
+    // 等这一轮同步代码跑完再回退：同一轮里可能紧跟着 pushState 跳到 /room/xxx（加入房间成功）
+    // 或退出登录回主界面，那种情况下 back() 会把刚做完的那次跳转顶掉。
+    setTimeout(flushOverlayHistoryUnwind, 0);
+  }
+}
+
+/**
+ * 回退一条浮层记录。一次只退一条：退到上一条之后才知道那条是不是我们压的
+ * （中间可能夹着 /room/xxx 这类正常跳转产生的记录，退过去会把 URL 带偏）。
+ */
+function popOneOverlayHistoryEntry(): void {
+  if (overlayHistoryDepth <= overlayHistoryDesired()) return;
+  if (!atOverlayHistoryEntry()) return;
+  overlayHistoryDepth -= 1;
+  overlayHistoryBackPending += 1;
+  history.back();
+}
+
+function flushOverlayHistoryUnwind(): void {
+  overlayHistoryUnwindQueued = false;
+  popOneOverlayHistoryEntry();
+}
+
+/**
+ * 关掉当前弹窗时该退到哪一级。
+ * 「设置」里开出来的几屏（项目信息、邀请码管理、激活码管理）都是覆盖掉设置弹窗打开的（不是叠层），
+ * 所以关闭时必须按 fromSettings 退回设置弹窗——否则会一路退到主界面，等于把用户踹出后台。
+ * 深链（/invite、/activation）和从别处打开的没有这个标记，照旧关到主界面。
+ */
+function parentModalAfterClose(): ModalState {
+  if (!modal) return null;
+  if (modal.kind === "credits") return modal.fromSettings ? { kind: "settings" } : null;
+  if (modal.kind === "invite" || modal.kind === "activation") return modal.fromSettings ? { kind: "settings" } : null;
+  return null;
+}
+
+/** 返回键：关掉最上面那一层浮层。没有可关的浮层时返回 false，交给房间深链那套逻辑。 */
+function closeTopOverlay(): boolean {
+  if (passwordConfirm) {
+    passwordConfirm = null;
+    return true;
+  }
+  if (dialog) {
+    dialog = null;
+    return true;
+  }
+  if (!modal) return false;
+  // 托管的强制选择必须走弹窗里的按钮，返回键不能绕过去——和「点遮罩关闭」同一套规则。
+  if (modal.kind === "actions" && modal.forced) return false;
+  // 登录/注册弹窗和点遮罩一个待遇：记下「游客继续」，免得下次刷新又弹出来。
+  if (modal.kind === "auth") localStorage.setItem("ionStormGuestOk", "1");
+  modal = parentModalAfterClose();
+  return true;
+}
+
 /** Joins deep links only after auth is known, so anonymous visitors never enter a room as guests. */
 async function joinRoomFromLocation(): Promise<void> {
   const code = roomCodeFromLocation();
@@ -962,9 +780,95 @@ async function joinRoomFromLocation(): Promise<void> {
 if (!authToken && roomCodeFromLocation()) {
   modal = { kind: "auth", mode: "login", username: "", error: "请先登录后加入联机房间" };
 } else if (!authToken && localStorage.getItem("ionStormGuestOk") !== "1") modal = { kind: "auth", mode: "login", username: "" };
+// 「用户管理」「工单管理」已并入设置弹窗，旧的 /user、/ticket 地址不再有独立页面：先归位再渲染。
+if (location.pathname === "/user" || location.pathname === "/ticket") history.replaceState({}, "", "/");
+// S0 地基：把「读状态 / 触发重渲染」的回调装进 context，拆出去的模块（dom / format / 后续的 ui/*）
+// 通过 getBridge() 访问。必须在第一次 render() 之前安装。这里给的是闭包，读到的永远是最新值，不做快照。
+installBridge({
+  game: () => game,
+  room: () => room,
+  currentUser: () => currentUser,
+  selfId: () => selfId,
+  themeColor: () => themeColor,
+  customRules: () => customRulesOf(game),
+  selectedHandIndex: () => selectedHandIndex,
+  selectedCard: () => selectedCard,
+  aiSuggestedCardClass: (card) => aiSuggestedCardClass(card),
+  render: () => render(),
+  // S2（settings.ts）：设置弹窗的三个页签。managedUsers/requests 给的是活引用，
+  // 与原实现里直接读模块级变量完全等价（调用方只做 map/find）。
+  currentSettingsTab: () => currentSettingsTab,
+  setCurrentSettingsTab: (tab) => {
+    currentSettingsTab = tab;
+  },
+  userPageError: () => userPageError,
+  managedUsers: () => managedUsers,
+  ticketPageError: () => ticketPageError,
+  requests: () => requests,
+  // S2（dialogs.ts）：专属房间号的临时列表（活引用，和原来直接读 Map 等价）。
+  reservedRoomCodesByUser: () => reservedRoomCodesByUser,
+  // S2（dialogs.ts）：「权限设置」「税收管理」两个弹窗读的快照。
+  permissionsSnapshot: () => permissionsSnapshot,
+  taxSettings: () => taxSettings,
+  // S2（dialogs.ts 第三批）：「编辑房间」要读房间那份规则快照与可选预设名。
+  customRulesByHash: (hash) => customRulesCache.get(hash),
+  enabledCustomPresets: () => enabledCustomPresets,
+  // S3（admin-codes.ts）：邀请码 / 激活码管理弹窗与积分红包弹窗读的数据与错误文案。
+  invitations: () => invitations,
+  inviteModalError: () => inviteModalError,
+  activationCodes: () => activationCodes,
+  activationModalError: () => activationModalError,
+  activationRegisteredUserCount: () => activationRegisteredUserCount,
+  // S3（rules-editor.ts）：规则编辑器 / 规则预设 / 只读规则摘要读的三份数据。
+  currentViewableRules: () => currentViewableRules(),
+  customPresetsSnapshot: () => customPresetsSnapshot,
+  customModeLimitsSnapshot: () => customModeLimitsSnapshot,
+  // S4（online.ts）：网络传输层要的当前 token（设备 id / 浏览器指纹由 online.ts 自己持有）。
+  authToken: () => authToken,
+  // S4 批次二（online.ts）：连接 / 重连 / 心跳 / 轮询状态机要的回调。
+  // 版本号的读写仍然只在 app.ts：online.ts 只问「现在是哪一版」和「这个上下文还该不该管」。
+  gameContextVersion: () => gameContextVersion,
+  isOnlineContext: (code, version) => isOnlineContext(code, version),
+  onSocketMessage: (code, message, reply) => handleSocketMessage(code, message, reply),
+  applyServerPayload: (data, options) => applyServerPayload(data, options),
+  leaveRemovedRoom: (message) => leaveRemovedRoom(message),
+  takePendingOnlineBots: () => {
+    const count = pendingOnlineBots;
+    pendingOnlineBots = 0;
+    return count;
+  },
+});
+applyThemeColor(themeColor, false);
 render();
 void refreshAuth();
+// 顶栏两个下拉（中间「对局状态」/ 右侧「管理」）：点菜单外面任何地方都收起。
+// 菜单自己的按钮在 bind() 里单独处理（点完一项就收），触发按钮本身在 .status-menu / .top-menu
+// 里面，所以这里放行、交给对应的 toggle-* 自己翻转。
+document.addEventListener("click", (event) => {
+  const target = event.target as Element | null;
+  if (topMenuOpen && !target?.closest?.(".top-menu")) topMenuOpen = false;
+  else if (statusMenuOpen && !target?.closest?.(".status-menu")) statusMenuOpen = false;
+  else return;
+  render();
+});
 window.addEventListener("popstate", () => {
+  // 我们自己为了收掉多余记录而发起的回退：浮层状态在关的时候就已经改好并渲染过了，
+  // 这里只销账，顺便看看还有没有多余的记录要退。
+  if (overlayHistoryBackPending > 0) {
+    overlayHistoryBackPending -= 1;
+    popOneOverlayHistoryEntry();
+    return;
+  }
+  // 返回键关掉最上面那一层浮层（编辑邀请码 → 邀请码管理 → …），地址栏不变。
+  if (overlayHistoryDepth > 0) {
+    overlayHistoryDepth -= 1;
+    if (closeTopOverlay()) {
+      render();
+      return;
+    }
+  }
+  // 历史记录里可能还留着旧的 /user、/ticket（升级前留下的），一并归位，避免停在无页面的地址上。
+  if (location.pathname === "/user" || location.pathname === "/ticket") history.replaceState({}, "", "/");
   const requested = roomCodeFromLocation();
   if (mode === "online" && room && requested !== room.code) {
     moveToRoomUrl(room.code, true);
@@ -1010,70 +914,262 @@ window.render_game_to_text = () =>
   });
 window.advanceTime = () => renderTimer();
 
+/** 主题色只接受 #rgb / #rrggbb；其它输入一律视为非法并返回空串。 */
+function normalizeThemeColor(input: string): string {
+  const value = `#${input.trim().replace(/^#/, "")}`.toLowerCase();
+  if (/^#[0-9a-f]{3}$/.test(value)) {
+    return `#${value.slice(1).split("").map((char) => char + char).join("")}`;
+  }
+  return /^#[0-9a-f]{6}$/.test(value) ? value : "";
+}
+
+/**
+ * 把主题色写到 :root 的 CSS 变量上，实时生效。
+ * 同时算一个对比色：浅色主题下白字会看不清，所以 --primary-theme-contrast 跟着主色一起变。
+ */
+function applyThemeColor(color: string, persist = true): void {
+  themeColor = normalizeThemeColor(color) || DEFAULT_THEME_COLOR;
+  const channels = [1, 3, 5].map((index) => Number.parseInt(themeColor.slice(index, index + 2), 16));
+  const luminance = (0.299 * channels[0] + 0.587 * channels[1] + 0.114 * channels[2]) / 255;
+  const root = document.documentElement.style;
+  root.setProperty("--primary-theme-color", themeColor);
+  root.setProperty("--primary-theme-contrast", luminance > 0.62 ? "#20242a" : "#fff");
+  if (persist) localStorage.setItem("ionStormThemeColor", themeColor);
+}
+
+/**
+ * 未登录时用来绑定幸运值的本机标识。刻意用独立的 localStorage 键，
+ * 不碰 ionStormPlayerId / selfId —— 那两个是本地与联机对局的玩家身份，改不得。
+ */
+function luckyIdentity(): string {
+  let id = localStorage.getItem("ionStormLuckyId");
+  if (!id) {
+    id = `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem("ionStormLuckyId", id);
+  }
+  return id;
+}
+
+/**
+ * 今日幸运值：0-100 的整数，由「身份 + 本地日期」哈希得到。
+ * 同一个身份在同一天恒定不变——登录用户跟着账号走（换设备同数），未登录用户跟着本机走。
+ * 刻意不用 Math.random()：那样每次重渲染都会变，看起来就没绑定。
+ */
+function todayLuckyValue(): number {
+  const now = new Date();
+  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const seed = `${currentUser?.id ?? luckyIdentity()}|${day}`;
+  let hash = 2166136261;
+  for (let index = 0; index < seed.length; index++) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % 101;
+}
+
+/**
+ * 个人中心里「专属房间号」能不能用：名下已经有号（= 通过激活码/邀请码兑换拿到过）或超级管理员
+ * （超级管理员是唯一能凭空新增号的角色，见 reservedRoomCodeAccess）。其他管理员角色只能看到入口但置灰。
+ */
+function profileReservedRoomUnlocked(user: PublicUser): boolean {
+  return (user.reservedRoomCodes?.length ?? 0) > 0 || Boolean(user.superAdmin);
+}
+
+/**
+ * 个人中心里「胜利音效」能不能用。上传/删除在服务端要求 hasAdvancedPerk + canManageWinMusic
+ * （见 shared/music-access.ts 与 users.ts 的 setWinMusic），所以这里直接用同一个 hasAdvancedPerk 判断，
+ * 免得出现「按钮可点但服务端拒绝」。hasAdvancedPerk 由激活码授予的 advanced 身份决定（users.ts:2723）。
+ */
+function profileWinMusicUnlocked(user: PublicUser): boolean {
+  return Boolean(user.hasAdvancedPerk);
+}
+
+/**
+ * 个人中心弹窗。入口在 renderAccountControls 的用户名下拉菜单里（未登录时那个菜单根本不存在，
+ * 所以「未登录隐藏入口」是靠不渲染保证的；这里再兜一次底）。
+ * 功能按权限分三档：编辑个人资料 / 兑换码 = 所有登录用户；专属房间号 / 胜利音效 = 已兑换或管理员。
+ * 没解锁时入口置灰并写「需要兑换解锁」，而不是直接隐藏——管理员仍需要知道有这个功能。
+ */
+function renderProfileModal(): string {
+  const user = currentUser;
+  // 弹窗开着时退出登录会让 currentUser 变空：直接不渲染，避免出现空壳弹窗。
+  if (!user) return "";
+  const reservedCodes = sortReservedRoomCodes(user.reservedRoomCodes ?? []);
+  const reservedUnlocked = profileReservedRoomUnlocked(user);
+  const winMusicUnlocked = profileWinMusicUnlocked(user);
+  const reservedVisible = reservedUnlocked || isAdminUser(user);
+  const winMusicVisible = winMusicUnlocked || isAdminUser(user);
+  // 兑换码只影响这两项，所以兑换成功后重新渲染这个弹窗就能看到它们解锁（completeActivationRedemption
+  // 会写回 currentUser 再 render）。
+  const reservedNote = reservedUnlocked
+    ? reservedCodes.length
+      ? `已绑定 ${reservedCodes.length} 个：${reservedCodes.join("、")}`
+      : "暂未绑定房间号"
+    : "需要兑换解锁";
+  const winMusicNote = winMusicUnlocked
+    ? user.hasWinMusic
+      ? "已上传，可试听 / 下载 / 替换"
+      : "尚未上传音效"
+    : "需要兑换解锁";
+  return `
+    <div class="modal-backdrop" data-backdrop-dismiss>
+      <section class="modal panel profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
+        <div class="modal-head"><h2 id="profileTitle">个人中心</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
+        <div class="profile-head">
+          <strong class="profile-nickname" style="color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong>
+          <span class="username-text">@${escapeHtml(user.username)}</span>
+          <span class="profile-meta">${escapeHtml(user.subtitle ?? roleLabel(user.role))} · ${user.points} 积分 · 胜局 ${user.gamesWon}/${user.gamesPlayed}</span>
+        </div>
+        <div class="profile-entries">
+          <button class="btn profile-entry" data-act="edit-profile">
+            <span class="profile-entry-name">编辑个人资料</span>
+            <span class="profile-entry-note">${user.nicknameChangeDisabled ? "当前账号已被禁止自行修改昵称" : "修改昵称与密码"}</span>
+          </button>
+          <button class="btn profile-entry" data-act="redeem-activation">
+            <span class="profile-entry-name">兑换码 / 激活码</span>
+            <span class="profile-entry-note">兑换积分、身份与专属功能</span>
+          </button>
+          ${reservedVisible ? `<button class="btn profile-entry" data-act="open-reserved-room-codes" data-user-id="${escapeAttr(user.id)}"${reservedUnlocked ? "" : " disabled"}>
+            <span class="profile-entry-name">专属房间号</span>
+            <span class="profile-entry-note">${escapeHtml(reservedNote)}</span>
+          </button>` : ""}
+          ${winMusicVisible ? `<button class="btn profile-entry" data-act="open-win-music" data-user-id="${escapeAttr(user.id)}"${winMusicUnlocked ? "" : " disabled"}>
+            <span class="profile-entry-name">胜利音效</span>
+            <span class="profile-entry-note">${escapeHtml(winMusicNote)}</span>
+          </button>` : ""}
+        </div>
+        <p class="muted profile-footnote">这里是账号自己的功能；用户列表、禁用/启用、权限与积分调整在「设置 → 用户管理」，工单在「设置 → 工单管理」。</p>
+      </section>
+    </div>
+  `;
+}
+
+// ── 出牌平移动画的旧「冻结重渲染」锁已经整体删掉 ───────────────────────────────────────
+// 上一版为了让真实牌别提前出现，用的是「起飞时上锁、render() 直接 return、落地后再放开」。
+// 现在的时序不需要它了：克隆体在改状态**之前**就建好并开始飞，render() 立刻执行；
+// 真实牌虽然已经进溶液区，但被 physics.ts 的 hold（藏起来 + 钉在落点上）扣着，
+// 等克隆体飞到同一个坐标才现身。于是「DOM 永远是真实的、动画只在克隆体上」，
+// 既没有闪现，也不再有「飞行期间界面被冻 300ms」和「渲染被吞掉」这一类副作用。
+
 function render(): void {
-  if (location.pathname === "/user") {
-    renderUserPage();
-    return;
-  }
-  if (location.pathname === "/invite") {
-    renderInvitePage();
-    return;
-  }
-  if (location.pathname === "/activation") {
-    renderActivationPage();
-    return;
-  }
-  if (location.pathname === "/ticket") {
-    renderTicketPage();
-    return;
-  }
-  if (location.pathname === "/leaderboard") {
-    renderLeaderboardPage();
-    return;
-  }
+  // 这里原来有 /invite 与 /activation 两个短路分支（整块接管 #app，走 renderPageShell 页面骨架）。
+  // 两者都已改成弹窗（renderInviteModal / renderActivationModal），由 renderModal() 统一输出，
+  // 所以分支删掉：留着的话弹窗永远轮不到渲染，而且页面骨架那条路径拿不到入场动画的门控。
   syncDrawModal();
   const requestNotice = renderRequestNotice();
   const interaction = captureInteractionSnapshot();
+  // 仅起始界面使用「动态牌面背景 + 居中标题 + 底部入口」布局；对局/房间内保持原样。
+  // 缓存只在离开起始界面时清空，因此每次重新进入都会重新随机一次背景。
+  // 「本地游戏 / 联机游戏 / 加入房间」三个入口只在起始界面的 .lobby-actions-row 里出现：下面的 topbar
+  // 是 room || game 的界面，在里面再放这三个按钮会让人在对局中途切模式、把当前 room/game 状态冲掉。
+  // 对局 / 房间状态下顶部只有这一层：原来单独占一行的 .room-panel（本地对局 / 当前 / 出牌机会 / 牌库 /
+  // 生成物 + 退出等按钮）已经并进顶栏——状态标签见 renderGameStatus，按钮见 renderGameActions。
+  // 回合倒计时在顶栏中列（.topbar-status），它下面的状态胶囊现在收进同一个格子的下拉里
+  // （见 renderTopbarStatus / .status-menu-popover），顶栏永远只有一行。
+  // renderTimer 依旧按 #timer 取元素，元素从 div 换成 span、又套进了触发按钮里，取元素的方式没变。
+  const startScreen = !room && !game;
+  if (!startScreen) resetStartScreenBackground();
+  // 五层浮层先各自渲染成字符串：既要塞进下面的模板，也要用来算末尾那个入场动画门控的「浮层身份签名」。
+  // 所有弹窗都回到 shell 的浮层层级；对局选择和开局换牌使用原始全屏布局。
+  const modalLayer = previewZones() && modal?.kind === "actions" && modal.drawPrompt ? "" : renderModal();
+  const dialogLayer = renderDialog();
+  const passwordLayer = renderPasswordConfirm();
+  const exchangeLayer = renderOpeningExchangeModal();
+  const winLayer = previewZones() ? "" : renderWinModal();
   app.innerHTML = `
-    <div class="shell ${requestNotice ? "has-request-notice" : ""}">
-      <header class="topbar">
+    <div class="shell ${requestNotice ? "has-request-notice" : ""}${startScreen ? " start-screen" : ""}">
+      ${startScreen
+      ? `<div class="lobby-corner">
+           <div class="lobby-center">
+             <div class="lobby-center-panel">
+               <div class="lobby-title">
+                 <button class="mark" type="button" data-act="open-lucky" aria-label="查看今日幸运值">Ion</button>
+                 <div class="lobby-title-text"><h1>离子风暴</h1><span>130 张化学反应牌 · 本地与联机</span></div>
+               </div>
+               <div class="lobby-actions-row">
+                 <button class="btn" data-act="open-local">本地游戏</button>
+                 <button class="btn primary" data-act="open-online">联机游戏</button>
+                 <button class="btn" data-act="open-join">加入房间</button>
+               </div>
+             </div>
+           </div>
+           <div class="lobby-tools">
+             <button class="btn" data-act="open-settings">设置</button>
+             <button class="btn" data-act="open-leaderboard">排行榜</button>
+             ${renderAccountControls({ menuOnly: true })}
+           </div>
+         </div>`
+      : `<header class="topbar">
         <div class="brand">
-          <button class="mark" type="button" data-act="open-credits" aria-label="查看项目信息">Ion</button>
+          <button class="mark" type="button" data-act="open-lucky" aria-label="查看今日幸运值">Ion</button>
           <div><h1>离子风暴</h1><span>130 张化学反应牌 · 本地与联机</span></div>
         </div>
-        <div id="timer" class="timer"><strong>--</strong><span>当前回合</span></div>
+        ${renderTopbarStatus()}
         <div class="top-actions">
           ${renderAccountControls()}
-          <button class="btn" data-act="sound">${audio.enabled ? "音效开" : "音效关"}</button>
-          <button class="btn" data-act="open-local">本地游戏</button>
-          <button class="btn primary" data-act="open-online">联机游戏</button>
-          <button class="btn" data-act="open-join">加入房间</button>
+          <button class="btn" data-act="open-settings">设置</button>
+          ${renderGameActions()}
         </div>
-      </header>
+      </header>`}
       ${requestNotice}
-      <main class="layout">
-        ${renderSidebar()}
-        <section class="main">
-          ${renderRoomPanel()}
-          <div class="play-wrap">
-            ${renderBoard()}
-            ${renderHandbar()}
-          </div>
-        </section>
+      <main class="layout${game?.status === "playing" ? " playing" : ""}">
+        ${renderOpponentSeats()}
+        ${renderBoard()}
+        ${renderHandbar()}
       </main>
       ${renderDrawAnimations()}
+      ${logOpen ? renderGameLogPanel() : ""}
       <div id="cardDescriptionBubble" class="card-description-bubble" role="tooltip" hidden></div>
-      ${renderModal()}
-      ${renderDialog()}
-      ${renderPasswordConfirm()}
-      ${renderOpeningExchangeModal()}
-      ${renderWinModal()}
+      <div id="cardActionFlyout" class="card-action-flyout" role="dialog" aria-label="卡牌的合法操作" hidden></div>
+      ${modalLayer}
+      ${dialogLayer}
+      ${passwordLayer}
+      ${exchangeLayer}
+      ${winLayer}
     </div>
   `;
+  // #app 的 innerHTML 刚被整块换掉，上一步弹出的悬浮操作窗已经随旧 DOM 一起消失：状态跟着清空。
+  // 不清的话下一轮点击会把「点的是不是同一张牌」判错，而 anchor 也早就脱离文档了。
+  cardActionFlyout = null;
+  cardActionFlyoutAnchor = null;
+  cardActionFlyoutActions = [];
+  // 弹窗入场动画只在「浮层层级比上一次渲染更高」的那一次渲染播放，之后的重渲染不重放。
+  // 层级 = 这次真正输出到页面上的浮层数（modal / dialog / 确认密码 / 开局换牌 / 终局，见 modalDepth）。
+  // 用「更高」而不是「不相等」：关掉子弹窗时层级要降一级，用不等号会让下面那层父弹窗把入场动画
+  // 又重播一遍——那正是这次要修的「动画重复播放」。关子弹窗、父弹窗还在时层级没升高，不重播。
+  modalDepth = (modalLayer ? 1 : 0) + (dialogLayer ? 1 : 0) + (passwordLayer ? 1 : 0) + (exchangeLayer ? 1 : 0) + (winLayer ? 1 : 0);
+  const lastRenderedDepth = Number(app.dataset.lastRenderedDepth || 0);
+  const hasModalBackdrop = app.querySelector(".modal-backdrop") !== null;
+  app.classList.toggle("modal-entering", hasModalBackdrop && modalDepth > lastRenderedDepth);
+  app.dataset.lastRenderedDepth = String(modalDepth);
+  // 浮层记录跟上当前层级：多一层压一条（返回键就能一层层关），少一层退一条。
+  syncOverlayHistory();
+  if (startScreen) ensureStartScreenBackground();
   scheduleLocalOpeningExchange();
   bind();
   renderTimer();
   restoreInteractionSnapshot(interaction);
+  bindModalDrag(app, game?.revision);
+  const toggleLog = app.querySelector<HTMLButtonElement>("#gameLogToggle");
+  const closeLog = () => {
+    logOpen = false;
+    app.querySelector("#gameLogPanel")?.remove();
+    toggleLog?.setAttribute("aria-expanded", "false");
+    toggleLog?.focus({ preventScroll: true });
+  };
+  app.querySelector("#closeGameLog")?.addEventListener("click", closeLog);
+  toggleLog?.addEventListener("click", () => {
+    if (logOpen) return closeLog();
+    logOpen = true;
+    toggleLog.setAttribute("aria-expanded", "true");
+    app.querySelector(".shell")?.insertAdjacentHTML("beforeend", renderGameLogPanel());
+    app.querySelector("#closeGameLog")?.addEventListener("click", closeLog);
+    bindLogDrag(app);
+  });
+  attachRemovalFx(app.querySelector(".draw-prompt-backdrop"), game?.revision);
+  attachTableFx(render);
+  // 飞牌动画的终点：新 DOM 已经落地（含滚动位置恢复）才量 DOM 矩形，量完把 --dx/--dy 写回飞牌。
+  applyDrawAnimationTargets();
   maybeRunBot();
   scheduleAdvancedAiCalculation();
 }
@@ -1326,29 +1422,132 @@ function renderRequestNotice(): string {
   )}</span><button class="btn primary" data-act="ack-request-notice">已查看</button></div>`;
 }
 
-function renderAccountControls(): string {
+/** 以游客身份跳过登录弹窗。点击遮罩与点击「游客继续」按钮保持同一行为。 */
+function dismissAuthModalAsGuest(): void {
+  localStorage.setItem("ionStormGuestOk", "1");
+  modal = null;
+  render();
+}
+
+function renderAccountControls(options: { leaderboard?: boolean; menuOnly?: boolean } = {}): string {
   if (!currentUser) return `<button class="btn" data-act="open-auth">注册/登录</button>`;
   const hideExit = isOnlineGameRunning();
-  return `
+  const menu = `
     <div class="account-menu">
       <button class="btn account-chip" data-act="toggle-account-menu" aria-expanded="${accountMenuOpen}">
         <span style="color:${escapeAttr(currentUser.nicknameColor)}">${escapeHtml(currentUser.nickname)}</span>
       </button>
-      ${accountMenuOpen
+      ${accountMenuOpen && !hideExit
       ? `<div class="account-menu-popover">
-              <button class="btn" data-act="open-users">用户管理</button>
-              <button class="btn" data-act="go-ticket">工单管理</button>
-              ${hideExit ? "" : `<button class="btn danger" data-act="request-logout">退出登录</button>`}
+              <button class="btn" data-act="open-profile">个人中心</button>
+              <button class="btn danger" data-act="request-logout">退出登录</button>
             </div>`
       : ""
     }
+    </div>`;
+  if (options.menuOnly) return menu;
+  return `${menu}${options.leaderboard === false ? "" : `<button class="btn" data-act="open-leaderboard">排行榜</button>`}`;
+}
+
+/** 席位来源：对局里用 game.players，房间大厅里用 room.players。 */
+function currentSeats() {
+  return game?.players ?? room?.players ?? [];
+}
+type SeatView = ReturnType<typeof currentSeats>[number];
+
+/**
+ * 第一人称视角里「自己」是哪个座位：联机（含房间大厅）看 selfId 对应的座位；
+ * 本地固定第一位真人，热座交接只切换可操作的手牌。
+ */
+function selfSeatOf(seats: SeatView[]): SeatView | undefined {
+  const mine = seats.find((seat) => seat.id === selfId);
+  if (!game || game.mode === "online") return mine;
+  return seats.find((seat) => !seat.bot) ?? mine;
+}
+
+/**
+ * 单个席位卡片。上方对手席和手牌正上方的「我的头像」共用这一份，免得两处逻辑漂移：
+ * options.self 为真时走上面的紧凑单行分支（昵称 / 手牌 / 积分），否则是对手席那张信息卡。
+ * index 是它在完整席位数组里的下标：game.currentPlayer 存的就是下标，所以对手列表
+ * 过滤掉自己之后不能重新编号，否则高亮会错位。
+ */
+function renderSeatCard(seat: SeatView, index: number, options: { self?: boolean } = {}): string {
+  const terminal = game?.status === "ended";
+  const viewedSeat = terminal ? visibleSeat() : undefined;
+  const active = terminal ? viewedSeat?.id === seat.id : Boolean(game && index === game.currentPlayer);
+  const handCount = "hand" in seat ? seat.hand.length : seat.handCount;
+  const draw = game?.pendingDraw;
+  const steps = active ? game?.actionPoints ?? 0 : draw?.turnSeat === index && !draw.turnExhausted ? Math.max(0, (draw.turnActionPoints ?? 1) - 1) : 0;
+  const handInfo = `手牌 ${handCount}${game?.status === "playing" ? ` · 剩余 ${steps} 步` : ""}`;
+  const automatic = Boolean(seat.bot);
+  const status = automatic ? "机器人" : seat.online ? "在线" : "离线";
+  const readyToStart =
+    ("readyToStart" in seat && Boolean(seat.readyToStart)) ||
+    Boolean(room?.players.find((member) => member.id === seat.id)?.readyToStart);
+  const showReady = room?.status === "lobby" || room?.status === "ended";
+  const ready = mode === "online" && showReady && !automatic ? ` · ${readyToStart ? "已确认" : "未确认"}` : "";
+  const subtitle = seat.profile?.subtitle;
+  const showPoints =
+    typeof seat.profile?.points === "number" &&
+    (mode === "online" ? Boolean(seat.accountId) && !automatic : Boolean(currentUser && seat.accountId === currentUser.id));
+  const points = showPoints ? ` · 积分 ${seat.profile!.points}` : "";
+  const isCreator = Boolean(room && seat.accountId && seat.accountId === room.creatorAccountId);
+  const isBanker = Boolean(mode === "online" && room?.bankerPlayerId === seat.id);
+  const roleBadges = `${isCreator ? `<span class="owner-badge">房主</span>` : ""}${isBanker ? `<span class="banker-badge">庄家</span>` : ""}`;
+  const roleBadgeClass = "role-badges";
+  const isRoomMember = Boolean(room?.players.some((member) => member.id === seat.id));
+  const canKick = Boolean(
+    room &&
+    currentUser?.id === room.creatorAccountId &&
+    (room.status === "lobby" || room.status === "ended") &&
+    isRoomMember &&
+    seat.id !== selfId,
+  );
+  const canLeave = Boolean(room && !isOnlineGameRunning() && currentUser?.id !== room.creatorAccountId && isRoomMember && seat.id === selfId);
+  const canCancelAutoplay = Boolean(mode === "online" && seat.id === selfId && !automatic && seat.forcedAutoplay);
+  // 我的头像：手牌区正上方的一条紧凑卡，只留昵称 / 手牌数 / 积分。
+  // 原来这张卡是昵称、@用户名、头衔、房主庄家徽章、在线状态 + 绿点，四行多高，白占手牌区一层空间。
+  // 托管 / 退出按钮只在联机房间里才渲染，内联在右端、不额外占行。
+  // 终局仍然带 data-seat-id：点它能看自己的手牌（renderHandbar 的终局提示依赖这个）。
+  if (options.self) {
+    const selfTools = `${canCancelAutoplay ? `<button class="player-kick" data-act="cancel-autoplay">取消托管</button>` : ""}${canLeave ? `<button class="player-kick" data-act="leave-room" aria-label="退出房间">退出</button>` : ""}`;
+    return `<div class="player self-player compact ${active ? "active" : ""} ${terminal ? "selectable" : ""} ${isSeatAnimating(seat.id) ? "drawing" : ""}" data-seat="${escapeAttr(seat.id)}" ${terminal ? `data-seat-id="${escapeAttr(seat.id)}"` : ""}>
+                    ${renderPlayerName(seat)}<span class="self-meta">${handInfo}${points}</span>${selfTools ? `<span class="player-tools">${selfTools}</span>` : ""}
+                  </div>`;
+  }
+  return `<div class="player ${active ? "active" : ""} ${terminal ? "selectable" : ""} ${isSeatAnimating(seat.id) ? "drawing" : ""}" data-seat="${escapeAttr(seat.id)}" ${terminal ? `data-seat-id="${escapeAttr(seat.id)}"` : ""}>
+                    <div class="player-main">${renderPlayerName(seat)}${roleBadges ? `<span class="${roleBadgeClass}">${roleBadges}</span>` : ""}${subtitle ? `<br><small class="user-title">${escapeHtml(subtitle)}</small>` : ""}<br><small>${handInfo} · ${status}${ready}${points}${seat.forcedAutoplay ? " · 托管" : ""}</small></div>
+                    <div class="player-tools">${canCancelAutoplay ? `<button class="player-kick" data-act="cancel-autoplay">取消托管</button>` : ""}${canKick ? `<button class="player-kick" data-act="kick-room-player" data-player-id="${escapeAttr(seat.id)}" aria-label="移出 ${escapeAttr(seat.nickname)}">移出</button>` : ""}${canLeave ? `<button class="player-kick" data-act="leave-room" aria-label="退出房间">退出</button>` : ""}</div>
+                  </div>`;
+}
+
+/** 对手席：顶栏下方的横排，按人数水平居中；自己由 renderSelfSeat 单独出，不在这里。 */
+function renderOpponentSeats(): string {
+  const seats: SeatView[] = currentSeats();
+  const self = selfSeatOf(seats);
+  const opponents = seats
+    .map((seat, index) => ({ seat, index }))
+    .filter(({ seat }) => seat.id !== self?.id);
+  return `
+    <div class="opponents-row">
+      ${opponents.length
+      ? opponents.map(({ seat, index }) => renderSeatCard(seat, index)).join("")
+      : seats.length
+        ? ""
+        : `<div class="player"><div class="player-main"><strong>空席位</strong><br><small>从顶部选择游戏模式</small></div><span class="status-dot"></span></div>`}
     </div>
-    <button class="btn" data-act="open-leaderboard">排行榜</button>
   `;
 }
 
-function renderSidebar(): string {
-  const seats = game?.players ?? room?.players ?? [];
+/** 我的头像：手牌区正上方居中的一条紧凑卡，只有昵称 / 手牌数 / 积分（见 renderSeatCard 的 self 分支）。 */
+function renderSelfSeat(): string {
+  const seats: SeatView[] = currentSeats();
+  const self = selfSeatOf(seats);
+  if (!self) return "";
+  return `<div class="self-seat">${renderSeatCard(self, seats.indexOf(self), { self: true })}</div>`;
+}
+
+function renderGameLogPanel(): string {
   const deckCount = game ? game.zones.drawPile.length : totalCards();
   const discardCount = game ? game.zones.discard.length : 0;
   const inspectRender = (() => {
@@ -1379,86 +1578,176 @@ function renderSidebar(): string {
     })
     .join("");
   return `
-    <aside class="sidebar panel">
-      <div class="section-title"><span>席位</span><span>${seats.length || 0}/10</span></div>
-      <div class="player-list">
-        ${seats.length
-      ? seats
-        .map((p, index) => {
-          const terminal = game?.status === "ended";
-          const viewedSeat = terminal ? visibleSeat() : undefined;
-          const active = terminal ? viewedSeat?.id === p.id : game && index === game.currentPlayer;
-          const handCount = "hand" in p ? p.hand.length : p.handCount;
-          const automatic = Boolean(p.bot);
-          const status = automatic ? "机器人" : p.online ? "在线" : "离线";
-          const readyToStart =
-            ("readyToStart" in p && Boolean(p.readyToStart)) ||
-            Boolean(room?.players.find((member) => member.id === p.id)?.readyToStart);
-          const showReady = room?.status === "lobby" || room?.status === "ended";
-          const ready = mode === "online" && showReady && !automatic ? ` · ${readyToStart ? "已确认" : "未确认"}` : "";
-          const subtitle = p.profile?.subtitle;
-          const showPoints =
-            typeof p.profile?.points === "number" &&
-            (mode === "online" ? Boolean(p.accountId) && !automatic : Boolean(currentUser && p.accountId === currentUser.id));
-          const points = showPoints ? ` · 积分 ${p.profile!.points}` : "";
-          const isCreator = Boolean(room && p.accountId && p.accountId === room.creatorAccountId);
-          const isBanker = Boolean(mode === "online" && room?.bankerPlayerId === p.id);
-          const roleBadges = `${isCreator ? `<span class="owner-badge">房主</span>` : ""}${isBanker ? `<span class="banker-badge">庄家</span>` : ""}`;
-          const roleBadgeClass = "role-badges";
-          const isRoomMember = Boolean(room?.players.some((member) => member.id === p.id));
-          const canKick = Boolean(
-            room &&
-            currentUser?.id === room.creatorAccountId &&
-            (room.status === "lobby" || room.status === "ended") &&
-            isRoomMember &&
-            p.id !== selfId,
-          );
-          const canLeave = Boolean(room && !isOnlineGameRunning() && currentUser?.id !== room.creatorAccountId && isRoomMember && p.id === selfId);
-          const canCancelAutoplay = Boolean(mode === "online" && p.id === selfId && !automatic && p.forcedAutoplay);
-          return `<div class="player ${active ? "active" : ""} ${terminal ? "selectable" : ""} ${isSeatAnimating(p.id) ? "drawing" : ""}" ${terminal ? `data-seat-id="${escapeAttr(p.id)}"` : ""}>
-                    <div class="player-main">${renderPlayerName(p)}${roleBadges ? `<span class="${roleBadgeClass}">${roleBadges}</span>` : ""}${subtitle ? `<br><small class="user-title">${escapeHtml(subtitle)}</small>` : ""}<br><small>${status}${ready} · 手牌 ${handCount}${points}${p.forcedAutoplay ? " · 托管" : ""}</small></div>
-                    <div class="player-tools"><span class="status-dot ${p.online || automatic ? "online" : ""}"></span>${canCancelAutoplay ? `<button class="player-kick" data-act="cancel-autoplay">取消托管</button>` : ""}${canKick ? `<button class="player-kick" data-act="kick-room-player" data-player-id="${escapeAttr(p.id)}" aria-label="移出 ${escapeAttr(p.nickname)}">移出</button>` : ""}${canLeave ? `<button class="player-kick" data-act="leave-room" aria-label="退出房间">退出</button>` : ""}</div>
-                  </div>`;
-        })
-        .join("")
-      : `<div class="player"><div><strong>空席位</strong><br><small>从顶部选择游戏模式</small></div><span class="status-dot"></span></div>`
-    }
-      </div>
-      <hr>
-      <div class="section-title"><span>牌库</span><span>${deckCount} 张</span></div>
-      <div class="section-title"><span>弃牌堆</span><span>${discardCount} 张</span></div>
+    <aside id="gameLogPanel" class="log-panel panel" role="dialog" aria-label="对局记录">
+      <div class="modal-head section-title"><strong>对局记录</strong><span>牌库 ${deckCount} · 弃牌 ${discardCount}</span><button class="btn" id="closeGameLog" aria-label="关闭对局记录">×</button></div>
       <div class="log">${inspectRender.legacyHtml}${logHtml}</div>
     </aside>
   `;
 }
 
-function renderRoomPanel(): string {
-  if (!room) {
-    const localStatus = game?.mode === "local" && game.status === "playing";
-    const active = game ? activeSeat() : undefined;
-    return `
-      <section class="room-panel panel">
-        <div>
-          <div class="section-title"><span>${localStatus ? "本地对局" : "对局入口"}</span><span>${localStatus ? "进行中" : "待开始"}</span></div>
-          <div class="room-stats">
-            <span>当前：${active ? renderPlayerName(active) : "无"}</span>
-            <span>出牌机会：${game?.actionPoints ?? 0}</span>
-            <span>牌库：${game?.zones.drawPile.length ?? totalCards()}</span>
-            <span>生成物：${game?.zones.products.length ?? 0}</span>
-            ${game?.pendingDraw ? `<span>待拿牌：${game.pendingDraw.remaining}</span>` : ""}
+function bindLogDrag(root: HTMLElement): void {
+  const panel = root.querySelector<HTMLElement>("#gameLogPanel");
+  const handle = panel?.querySelector<HTMLElement>(".modal-head");
+  if (!panel || !handle || handle.dataset.dragBound) return;
+  handle.dataset.dragBound = "true";
+  let startX = 0;
+  let startY = 0;
+  let originX = 0;
+  let originY = 0;
+  handle.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary || event.button !== 0 || (event.target as Element).closest("button")) return;
+    const rect = panel.getBoundingClientRect();
+    startX = event.clientX;
+    startY = event.clientY;
+    originX = rect.left;
+    originY = rect.top;
+    handle.setPointerCapture(event.pointerId);
+    handle.onpointermove = (move) => {
+      const maxX = Math.max(8, innerWidth - panel.offsetWidth - 8);
+      const maxY = Math.max(8, innerHeight - panel.offsetHeight - 8);
+      panel.style.left = `${Math.min(maxX, Math.max(8, originX + move.clientX - startX))}px`;
+      panel.style.top = `${Math.min(maxY, Math.max(8, originY + move.clientY - startY))}px`;
+    };
+    handle.onlostpointercapture = () => {
+      handle.onpointermove = null;
+    };
+  });
+}
+
+/**
+ * 拼一行状态。第一梯队（当前出手的人 / 出牌机会 / 牌库 / 房间状态）加 .chip-primary：
+ * 左边一条主题色细线 + 数值加粗，在一列灰字里一眼能挑出来。
+ * value 省略时就是纯文字一行（「进行中」这类没有数值的状态）。
+ */
+function statusChip(label: string, options: { primary?: boolean; value?: string | number } = {}): string {
+  const cls = `status-chip${options.primary ? " chip-primary" : ""}`;
+  const text = `<span class="status-chip-label">${label}</span>`;
+  return options.value === undefined
+    ? `<span class="${cls}">${text}</span>`
+    : `<span class="${cls}">${text}<strong class="status-chip-value">${options.value}</strong></span>`;
+}
+
+/**
+ * 顶栏中列的「倒计时 + ▾」触发器，以及它的下拉。
+ *
+ * 原来倒计时下面还平铺着一整排状态胶囊（房间码 / 进行中 / 当前 / 出牌机会 / 牌库 / 生成物 …），
+ * 窗口一窄就折行、或者被横向裁掉。现在那一排整条收进这个下拉：顶栏中列只剩倒计时一个胶囊，
+ * 一行三个格子（Logo / 触发器 / 按钮组）在任何宽度下都排得下。
+ * 触发器本身是倒计时胶囊（最显眼、每秒都在动），右边跟一个倒三角提示可展开。
+ * 既没有房间也没有对局时（起始 / 建房设置界面）不给空菜单，只把胶囊本身渲染出来。
+ */
+function renderTopbarStatus(): string {
+  const rows = renderGameStatus();
+  const timer = `<span id="timer" class="timer"><strong>--</strong><span>当前回合</span></span>`;
+  if (!rows) return `<div class="topbar-status">${timer}</div>`;
+  return `<div class="topbar-status">
+          <div class="status-menu">
+            <button class="status-trigger${statusMenuOpen ? " is-open" : ""}" data-act="toggle-status-menu" aria-haspopup="menu" aria-expanded="${statusMenuOpen}" aria-label="对局状态">${timer}<span class="top-menu-caret" aria-hidden="true">▾</span></button>
+            ${statusMenuOpen ? `<div class="status-menu-popover" role="menu">${rows}</div>` : ""}
           </div>
-        </div>
-        ${game ? `<div class="top-actions"><button class="player-kick room-exit" data-act="leave-room">退出</button>${game && isCustomGame(game) ? `<button class="btn" data-act="view-room-rules">查看规则设置</button>` : ""}${renderAdvancedAiButton()}${game.status === "ended" ? `<button class="btn" data-act="export-game-log">导出日志</button>` : ""}</div>` : ""}
-      </section>
-    `;
+        </div>`;
+}
+
+/**
+ * 对局状态的**内容**：这个函数的返回值现在整个塞进顶栏中列的下拉（.status-menu-popover）里，
+ * 一行一条、竖排——原来它是平铺在倒计时下面的一整排胶囊（.game-status），窄屏必挤。
+ * 两档优先级：第一梯队 = 房间码 / 状态 / 当前出手的人 / 出牌机会 / 牌库（加 .chip-primary），
+ * 其余是灰字次要信息；顺序即重要性，从上往下读。
+ * 可推导的重复标签一律不放：真人人数已含在「确认 x/y」里，默认初始手牌 / 默认出牌时限不值得占位。
+ * 昵称里的 @用户名 由 CSS 隐掉（一行只放得下昵称）。
+ */
+function renderGameStatus(): string {
+  if (!room && !game) return "";
+  const active = game ? activeSeat() : undefined;
+  const rows: string[] = [];
+  const badges: string[] = [];
+  if (room) {
+    const { humanCount, readyPlayers } = roomLobbyCounts();
+    const customRulesLocallyReady = room.rulesetMode !== "custom"
+      || Boolean(room.customRulesHash && preparedCustomRulesHashes.has(room.customRulesHash));
+    const roomPresetId = room.rulesetMode === "custom" ? room.customPresetId : undefined;
+    const roomPresetLabel = roomPresetId
+      ? `预设 ${enabledCustomPresets.find((preset) => preset.id === roomPresetId)?.displayName ?? roomPresetId}`
+      : "";
+    const reservedCode = room.codeKind === "reserved" || room.roomCodeKind === "reserved" || room.isReservedRoomCode;
+    const roomStatus = room.status === "opening-exchange" ? "换牌中" : room.status === "playing" ? "进行中" : room.status === "ended" ? "已结束" : "等待中";
+    // 房间码是唯一需要「一眼能念给别人听」的信息，永远排第一行、单独一块底色。
+    rows.push(`<span class="status-chip status-chip-code${reservedCode ? " reserved-room-code" : ""}"><span class="status-chip-label">房间码</span><strong class="status-chip-value">${room.code}</strong></span>`);
+    rows.push(statusChip("状态", { value: roomStatus, primary: true }));
+    if (room.rulesetMode === "custom") {
+      badges.push(`<span class="duel-badge custom-mode-badge">${customRulesLocallyReady ? "自定义" : "规则下载中"}</span>`);
+    }
+    if (roomPresetLabel) badges.push(`<span class="duel-badge custom-preset-badge">${escapeHtml(roomPresetLabel)}</span>`);
+    if (room.duelMode) badges.push(`<span class="duel-badge">决斗</span>`);
+    if (isCardWarRoom(room)) badges.push(`<span class="duel-badge card-war-badge">算牌大战</span>`);
+    rows.push(statusChip("确认", { value: `${readyPlayers}/${humanCount}` }));
+    rows.push(statusChip("席位", { value: `${room.players.length}/${room.capacity}` }));
+    if ((room.baseBet ?? 5) !== 5) rows.push(statusChip("底注", { value: room.baseBet ?? 5 }));
+    if (room.turnTimeLimitSec && room.turnTimeLimitSec !== DEFAULT_TURN_TIME_LIMIT_SEC) rows.push(statusChip("出牌时限", { value: `${room.turnTimeLimitSec} 秒` }));
+    if (room.openingExchangeSec && room.openingExchangeSec !== DEFAULT_OPENING_EXCHANGE_SEC) rows.push(statusChip("换牌时限", { value: `${room.openingExchangeSec} 秒` }));
+    if (game?.scoring) rows.push(statusChip("累计积分", { value: game.scoring.total ?? game.scoring.stake }));
+  } else if (game) {
+    rows.push(statusChip("状态", { value: "进行中", primary: true }));
   }
-  const humanCount = room.players.filter((p) => !p.bot).length;
-  const readyPlayers = room.players.filter((p) => !p.bot && p.readyToStart).length;
+  // 对局相关的行只在真的有对局时出现：房间大厅（还没开局）里「出牌机会 0 / 生成物 0」纯属噪声。
+  if (game) {
+    rows.push(statusChip("当前", { value: active ? renderPlayerName(active) : "无", primary: true }));
+    rows.push(statusChip("出牌机会", { value: game.actionPoints, primary: true }));
+    rows.push(statusChip("牌库", { value: game.zones.drawPile.length, primary: true }));
+    rows.push(statusChip("生成物", { value: game.zones.products.length }));
+    if (game.pendingDraw) rows.push(statusChip("待拿牌", { value: game.pendingDraw.remaining }));
+  }
+  // 徽章（自定义 / 预设 / 决斗 / 算牌大战）单独一行，横着排、放得下就一行，放不下折行。
+  if (badges.length) rows.push(`<span class="status-chips">${badges.join("")}</span>`);
+  return rows.join("");
+}
+
+/** 联机房间里「真人 / 已确认」两个计数的唯一来源：状态标签和按钮组都要用，别各算一遍。 */
+function roomLobbyCounts(): { humanCount: number; readyPlayers: number } {
+  if (!room) return { humanCount: 0, readyPlayers: 0 };
+  return {
+    humanCount: room.players.filter((player) => !player.bot).length,
+    readyPlayers: room.players.filter((player) => !player.bot && player.readyToStart).length,
+  };
+}
+
+/**
+ * 顶栏右侧的「管理 ▾」下拉。原来贴在那条状态栏右端的按钮（退出 / 查看规则设置 / 添加机器人 /
+ * 编辑房间 / 复制链接 / 刷新 / AI 建议 / 导出日志 / 确认开始）整组收进这个菜单，
+ * 顶栏只留 用户 / 排行榜 / 设置 三个按钮 + 这个菜单入口，窄屏不会再被挤成一排小字。
+ * 所有 data-act 原样保留：bind() 每次渲染后按选择器重新绑定，所以按钮换了位置照样能点。
+ * 既没有房间也没有对局时返回空串（起始界面的三个入口在 .lobby-actions-row 里）。
+ * 触发按钮里「管理」/ 竖线 / ▾ 是三个 span：CSS 用 flex + gap 让它们居中对齐（竖线和 ▾ 都是装饰，
+ * aria-hidden）。展开时按钮多一个 .is-open，CSS 只靠它把 ▾ 平滑转 180°（不读 aria-expanded，样式和语义分开）。
+ */
+function renderGameActions(): string {
+  const buttons = renderGameActionButtons();
+  if (!buttons) return "";
+  return `<div class="top-menu">
+          <button class="btn top-menu-trigger${topMenuOpen ? " is-open" : ""}" data-act="toggle-top-menu" aria-haspopup="menu" aria-expanded="${topMenuOpen}"><span>管理</span><span class="top-menu-sep" aria-hidden="true"></span><span class="top-menu-caret" aria-hidden="true">▾</span></button>
+          ${topMenuOpen ? `<div class="top-menu-popover" role="menu">${buttons}</div>` : ""}
+        </div>`;
+}
+
+/**
+ * 「管理」下拉里的按钮：常用操作在前，退出 / 解散这类破坏性操作放最后并单独包一层
+ * .top-menu-danger（CSS 用它画那条分割线 + 红字）。
+ */
+function renderGameActionButtons(): string {
+  if (!room) {
+    if (!game) return "";
+    const buttons: string[] = [];
+    if (isCustomGame(game)) buttons.push(`<button class="btn" data-act="view-room-rules">查看规则设置</button>`);
+    buttons.push(renderAdvancedAiButton());
+    if (game.status === "ended") buttons.push(`<button class="btn" data-act="export-game-log">导出日志</button>`);
+    buttons.push(`<div class="top-menu-danger"><button class="player-kick room-exit" data-act="leave-room">退出</button></div>`);
+    return buttons.join("");
+  }
+  const { humanCount } = roomLobbyCounts();
   const canConfirm = room.players.length === room.capacity && room.players.length >= 2 && (room.status === "lobby" || room.status === "ended");
   const selfReady = Boolean(room.players.find((p) => p.id === selfId)?.readyToStart);
   const customRulesLocallyReady = room.rulesetMode !== "custom"
     || Boolean(room.customRulesHash && preparedCustomRulesHashes.has(room.customRulesHash));
-  const active = game ? activeSeat() : undefined;
   const duelRematchBlocked = Boolean(room.duelMode && room.status === "ended" && !room.duelKeepAvailable);
   const startButtonLabel =
     room.status === "playing" || room.status === "opening-exchange"
@@ -1471,49 +1760,21 @@ function renderRoomPanel(): string {
           ? "再来一局"
           : "确认开始";
   const startButtonEnabled = canConfirm && customRulesLocallyReady && !selfReady && !duelRematchBlocked;
-  const roomPresetId = room.rulesetMode === "custom" ? room.customPresetId : undefined;
-  const roomPresetLabel = roomPresetId
-    ? `预设 ${enabledCustomPresets.find((preset) => preset.id === roomPresetId)?.displayName ?? roomPresetId}`
-    : "";
-  return `
-    <section class="room-panel panel">
-      <div>
-        <div class="section-title"><span>联机房间</span><span>${room.status === "opening-exchange" ? "换牌中" : room.status === "playing" ? "进行中" : room.status === "ended" ? "已结束" : "等待中"}</span></div>
-        <div class="room-identity-row">
-          <strong class="room-code ${(room.codeKind === "reserved" || room.roomCodeKind === "reserved" || room.isReservedRoomCode) ? "reserved-room-code" : ""}">${room.code}</strong>
-          ${room.rulesetMode === "custom" ? `<span class="duel-badge custom-mode-badge">自定义模式</span>` : ""}
-          ${roomPresetLabel ? `<span class="duel-badge custom-preset-badge">${escapeHtml(roomPresetLabel)}</span>` : ""}
-          ${room.duelMode ? `<span class="duel-badge">决斗模式</span>` : ""}
-          ${isCardWarRoom(room) ? `<span class="duel-badge card-war-badge">算牌大战</span>` : ""}
-        </div>
-        <div class="room-stats">
-          <span>真人 ${humanCount}</span>
-          <span>底注 ${room.baseBet ?? 5}</span>
-          ${room.rulesetMode === "custom" ? `<span>初始手牌 ${room.initialHandSize ?? "由规则决定"}</span>` : room.initialHandSize ? `<span>初始手牌 ${room.initialHandSize}</span>` : ""}
-          ${room.rulesetMode === "custom" ? `<span>规则 ${customRulesLocallyReady ? "已缓存" : "下载中"}</span>` : ""}
-          <span>出牌 ${room.turnTimeLimitSec ?? DEFAULT_TURN_TIME_LIMIT_SEC}秒</span>
-          <span>换牌 ${room.openingExchangeSec ?? DEFAULT_OPENING_EXCHANGE_SEC}秒</span>
-          ${game?.scoring ? `<span>累计积分 ${game.scoring.total ?? game.scoring.stake}</span>` : ""}
-          <span>确认 ${readyPlayers}/${humanCount}</span>
-          <span>席位 ${room.players.length}/${room.capacity}</span>
-          <span>当前：${active ? renderPlayerName(active) : "无"}</span>
-          <span>出牌机会：${game?.actionPoints ?? 0}</span>
-          <span>牌库：${game?.zones.drawPile.length ?? totalCards()}</span>
-          ${game?.pendingDraw ? `<span>待拿牌：${game.pendingDraw.remaining}</span>` : ""}
-        </div>
-      </div>
-      <div class="top-actions">
-        ${renderRefreshButton()}
-        <button class="btn" data-act="copy-room-link">复制链接</button>
-        ${room.rulesetMode === "custom" ? `<button class="btn" data-act="view-room-rules">查看房间设置</button>` : ""}
-        ${room.duelMode || room.rulesetMode === "custom" ? "" : `<button class="btn" data-act="add-online-bot" ${currentUser && (room.status === "lobby" || room.status === "ended") && room.players.length < room.capacity ? "" : "disabled"}>添加机器人</button>`}
-        ${currentUser?.id === room.creatorAccountId && !room.duelMode ? `<button class="btn room-edit-trigger" data-act="edit-room">编辑房间</button>` : ""}
-        ${renderAdvancedAiButton()}
-        ${game?.status === "ended" ? `<button class="btn" data-act="export-game-log">导出日志</button>` : ""}
-        ${duelRematchBlocked ? `<span class="muted">房主当前没有决斗额度，无法再来一局</span>` : `<button class="btn primary" data-act="start-online" ${startButtonEnabled ? "" : "disabled"}>${startButtonLabel}</button>`}
-      </div>
-    </section>
-  `;
+  // 房主、或房里只剩自己一个真人：按钮语义变成「解散房间」——服务端会把房间整个删掉并释放房间码。
+  // 其余玩家在大厅里是「退出房间」；对局进行中仍按既有策略拦住（bind 里 leave-room 有同一道守卫）。
+  const canDisband = Boolean(currentUser && (currentUser.id === room.creatorAccountId || humanCount <= 1));
+  const leaveHint = !canDisband && isOnlineGameRunning() ? "对局进行中，无法退出房间" : "";
+  return [
+    renderRefreshButton(),
+    `<button class="btn" data-act="copy-room-link">复制链接</button>`,
+    room.rulesetMode === "custom" ? `<button class="btn" data-act="view-room-rules">查看房间设置</button>` : "",
+    room.duelMode || room.rulesetMode === "custom" ? "" : `<button class="btn" data-act="add-online-bot" ${currentUser && (room.status === "lobby" || room.status === "ended") && room.players.length < room.capacity ? "" : "disabled"}>添加机器人</button>`,
+    currentUser?.id === room.creatorAccountId && !room.duelMode ? `<button class="btn room-edit-trigger" data-act="edit-room">编辑房间</button>` : "",
+    renderAdvancedAiButton(),
+    game?.status === "ended" ? `<button class="btn" data-act="export-game-log">导出日志</button>` : "",
+    duelRematchBlocked ? `<span class="muted">房主当前没有决斗额度，无法再来一局</span>` : `<button class="btn primary" data-act="start-online" ${startButtonEnabled ? "" : "disabled"}>${startButtonLabel}</button>`,
+    `<div class="top-menu-danger"><button class="btn danger room-exit" data-act="${canDisband ? "disband-room" : "leave-room"}"${leaveHint ? ` disabled title="${leaveHint}"` : ""}>${canDisband ? "解散房间" : "退出房间"}</button></div>`,
+  ].join("");
 }
 
 function renderRefreshButton(): string {
@@ -1537,66 +1798,70 @@ function canExitCurrentRoom(): boolean {
 }
 
 function renderBoard(): string {
+  const zones = previewZones() ?? game?.zones;
   return `
     <section class="board">
       <div class="zone panel">
-        <div class="zone-head"><h2>溶液区</h2><span>${game?.zones.solution.length ?? 0} 张离子</span></div>
-        <div class="card-grid">${(game?.zones.solution ?? []).map((card) => renderCard(card)).join("")}</div>
+        <div class="zone-head"><button class="btn" id="gameLogToggle" aria-controls="gameLogPanel" aria-expanded="${logOpen}">对局记录</button><h2>溶液区</h2><span>${zones?.solution.length ?? 0} 张离子</span></div>
+        <div class="card-grid solution-zone" data-zone="solution">${(zones?.solution ?? []).map((card) => renderCard(card)).join("")}</div>
       </div>
       <div class="zone panel">
-        <div class="zone-head"><h2>生成物区</h2><span>${game?.zones.products.length ?? 0} 组</span></div>
-        <div class="card-grid">${(game?.zones.products ?? []).map(renderProduct).join("")}</div>
+        <div class="zone-head"><h2>生成物区</h2><span>${zones?.products.length ?? 0} 组</span></div>
+        <div class="card-grid products-zone">${renderProducts(zones?.products ?? [])}</div>
       </div>
     </section>
   `;
 }
 
+function renderEnoughControls(): string {
+  if (!enoughHand) return "";
+  return `<div class="enough-controls"><strong>足量 · 请选择离子牌</strong></div>`;
+}
+
 function renderHandbar(): string {
   const player = game ? visibleSeat() : undefined;
   const terminal = game?.status === "ended";
-  const hideHand = Boolean(player?.bot && !terminal);
-  const actions =
-    game && game.status === "playing" && player && player.id === activeSeat()?.id && !hideHand
-      ? actionsForDisplay(
-        player.id,
-        actionsForPlayer(player.id).filter(
-          (a) =>
-            !isDrawResponse(a) &&
-            (game?.pendingDraw ||
-              selectedCard === "all" ||
-              actionMatchesCard(a, selectedCard) ||
-              isAdvancedAiSuggestedAction(a, player.id)),
-        ),
-      )
-      : [];
-  const handCards = hideHand ? Array(player?.hand.length ?? 0).fill("__hidden__") : player?.hand ?? [];
-  const animatedDrawCount = player && isLandingAnimating(player.id) ? animatedDrawCounts.get(player.id) ?? 0 : 0;
-  const stackGroups = !hideHand && player && (game?.status === "playing" || game?.status === "ended") ? buildHandDisplayGroups(player.hand) : undefined;
+  // 合法操作栏整块下线（待重新设计）：actionsForDisplay / actionsForPlayer / describeAction /
+  // legalActionHeading / bind() 里的 [data-action-index] 绑定都还在，重新设计时把那个面板接回来即可。
+  const handCards = player?.hand ?? [];
+  const stackGroups = player && (game?.status === "playing" || game?.status === "ended") ? buildHandDisplayGroups(player.hand) : undefined;
+  insertion = undefined;
+  if (game?.status === "playing" && player && stackGroups && player.id === selfSeatOf(currentSeats())?.id && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const animation = drawAnimations.find(a => a.seatId === player.id && Date.now() < a.startedAt + a.duration &&
+      a.handIds?.length === handCards.length && a.handIds.every((id, i) => id === cardIdOf(handCards[i])));
+    if (animation && animation.count <= handCards.length) insertion = { animation, groups: stackGroups, first: handCards.length - animation.count };
+  }
+  const animatedDrawCount = !insertion && player && isLandingAnimating(player.id) ? animatedDrawCounts.get(player.id) ?? 0 : 0;
+  // 可反应高亮：只高亮「打出去会和溶液区 / 生成物区反应」的牌（见 reactiveHandCards）。
+  // 设置开关关掉时 reactive 为 undefined，下面两次渲染都不会带这个类，也就不去算合法操作。
+  const reactive = player && legalHighlightEnabled() ? reactiveHandCards(player.id, player.hand) : undefined;
+  const reactiveClass = (id: CardId): string => (reactive?.has(id) ? "card-playable-highlight" : "");
+  // 热座交接只更新手牌归属说明，不改变座位顺序或标题栏高度。
+  const selfSeat = renderSelfSeat();
+  const viewedName = player ? player.profile?.nickname ?? player.nickname : "";
+  const headNote = terminal
+    ? `查看 ${escapeHtml(viewedName)} · ${player?.hand.length ?? 0} 张`
+    : player && game?.mode === "local" && game.players.filter((seat) => !seat.bot).length > 1
+      ? `${escapeHtml(viewedName)} 的手牌`
+      : "";
+  const head = selfSeat || headNote || enoughHand ? `<div class="hand-head">${selfSeat}${enoughHand ? renderEnoughControls() : headNote ? `<span class="hand-head-note">${headNote}</span>` : ""}</div>` : "";
   return `
-    <footer class="handbar ${player && isSeatAnimating(player.id) ? "dealing" : ""}">
-      <div class="hand-layout">
+    <footer class="handbar hand-area ${player && isSeatAnimating(player.id) ? "dealing" : ""}">
+      ${head}
+      <div class="hand-layout"${previewZones() ? " inert" : ""}>
         <div>
-          <div class="section-title">
-            <span>${player ? `${renderPlayerName(player)} ${hideHand ? "正在自动计算" : "的手牌"}` : "手牌"}</span>
-            <span>${terminal ? "终局查看" : player?.hand.length ?? 0}</span>
-          </div>
           <div class="card-grid">
-            ${hideHand ? "" : `<button class="card filter-card ${selectedCard === "all" ? "selected" : ""}" data-card="all"><span class="formula">全部</span><span class="kind">动作筛选</span></button>`}
             ${stackGroups
-      ? stackGroups.map((group) => renderHandStack(group, animatedDrawCount, player!.hand.length)).join("")
-      : handCards.map((card, index) => renderCard(card, !hideHand, index >= handCards.length - animatedDrawCount ? "dealing-card" : "", index)).join("")}
+      ? stackGroups.map(group => {
+        const disabled = !!enoughHand && !enoughHand.options.has(group.card);
+        const state = disabled ? "enough-disabled" : enoughHand?.card === group.card ? "enough-selected" : reactiveClass(group.card);
+        return renderHandStack(group, animatedDrawCount, player!.hand.length, state, disabled);
+      }).join("")
+      : handCards.map((card, index) => {
+        const dealing = index >= handCards.length - animatedDrawCount ? "dealing-card" : "";
+        return renderCard(card, true, [dealing, reactiveClass(cardIdOf(card))].filter(Boolean).join(" "), index);
+      }).join("")}
           </div>
-        </div>
-        <div class="actions">
-          <div class="section-title"><span>${terminal ? "终局信息" : legalActionHeading(player?.id)}</span><span>${terminal ? "" : actions.length}</span></div>
-          ${terminal
-      ? `<div class="muted">本局已结束，点击左侧任意席位查看该玩家的手牌。</div>`
-      : hideHand
-        ? `<div class="muted">机器人的手牌已隐藏。</div>`
-        : game?.pendingDraw && player?.id === activeSeat()?.id
-          ? `<div class="muted">请在弹窗中处理拿牌。</div>`
-          : actions.map((action, index) => `<button class="action-btn ${isAdvancedAiSuggestedAction(action, player?.id) ? "ai-recommended" : ""}" data-action-index="${index}">${isAdvancedAiSuggestedAction(action, player?.id) ? "<strong>AI 建议</strong>" : ""}${describeAction(action)}</button>`).join("")
-    }
         </div>
       </div>
     </footer>`;
@@ -1617,111 +1882,87 @@ function renderTerminalHandPicker(activeId?: string): string {
   `;
 }
 
-function renderCard(card: CardId | CardInstance, clickable = false, extraClass = "", handIndex?: number, badge?: string): string {
-  if (card === "__hidden__" || (typeof card !== "string" && card.cardId === "__hidden__")) return `<div class="card hidden"><span class="formula">?</span><span class="kind">牌背</span></div>`;
-  const id = cardIdOf(card);
-  const visual = cardVisual(id);
-  const selected = clickable && selectedHandIndex === handIndex ? "selected" : "";
-  const sameHint = clickable && selectedHandIndex !== null && selectedHandIndex !== handIndex && selectedCard === id ? "same-card-hint" : "";
-  const indexAttr = handIndex !== undefined ? ` data-card-index="${handIndex}"` : "";
-  const instance = typeof card === "string" ? undefined : card;
-  const descriptionKey = handIndex !== undefined ? `hand:${handIndex}` : instance?.instanceId ?? `card:${id}`;
-  const description = customCardDescription(id);
-  const descriptionAttrs = cardDescriptionAttributes(id, descriptionKey);
-  const interactionAttrs = clickable
-    ? `data-card="${escapeAttr(id)}"${indexAttr}`
-    : description
-      ? `aria-disabled="true"`
-      : "disabled";
-  const markBadge = instance?.marks.length
-    ? instance.marks
-      .map((mark) => `<span class="card-badge card-mark-badge" title="${escapeAttr(mark.name)}">${escapeHtml(mark.badge ?? `印：${mark.name}`)}</span>`)
-      .join("")
-    : "";
-  const life = instance?.counters.life;
-  const lifeBadge = badge ?? (typeof life === "number" ? `寿命 ${life}` : undefined);
-  return `<button class="card ${visual.cls} ${selected} ${sameHint} ${extraClass} ${lifeBadge ? "has-uranium-life" : ""} ${description ? "has-description" : ""}"${cardVisualStyle(visual)} ${interactionAttrs}${descriptionAttrs}>
-    <span class="card-badges">
-    ${lifeBadge ? `<span class="card-badge uranium-life" title="还能触发 ${escapeAttr(lifeBadge.replace(/\D/g, ""))} 次辐射摸牌">${escapeHtml(lifeBadge)}</span>` : ""}
-    ${markBadge}
-    </span>
-    <span class="formula"${cardFormulaStyle(id, visual)}>${visual.formula}</span>
-    <span class="kind">${visual.kind}</span>
-  </button>`;
+// 飞牌层采用视口坐标。中央牌堆分出的牌飞到玩家头像，自己的牌直接飞到手牌槽。
+function rectCenter(rect: { left: number; top: number; width: number; height: number }): DealTargetPoint {
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
 }
 
-function handDisplayCompare(): (a: CardId, b: CardId) => number {
-  const rules = customRulesOf(game);
-  return rules ? displayOrderComparator(rules) : compareHandCards;
+function pointOf(element: Element | null | undefined): DealTargetPoint | undefined {
+  return element ? rectCenter(element.getBoundingClientRect()) : undefined;
 }
 
-type HandDisplayGroup = { card: CardId; indices: number[]; sample: CardId | CardInstance };
-
-function buildHandDisplayGroups(hand: readonly (CardId | CardInstance)[]): HandDisplayGroup[] {
-  const rules = customRulesOf(game);
-  const ordered = hand.map((entry, index) => ({ card: cardIdOf(entry), index, raw: entry })).sort((a, b) => handDisplayCompare()(a.card, b.card) || a.index - b.index);
-  if (rules?.display?.autoStack === false) {
-    return ordered.map((entry) => ({ card: entry.card, indices: [entry.index], sample: entry.raw }));
-  }
-  const maxStack = rules?.display?.maxStack ?? 0;
-  const groups: HandDisplayGroup[] = [];
-  for (const entry of ordered) {
-    const last = groups[groups.length - 1];
-    if (last && last.card === entry.card && (maxStack === 0 || last.indices.length < maxStack)) last.indices.push(entry.index);
-    else groups.push({ card: entry.card, indices: [entry.index], sample: entry.raw });
-  }
-  return groups;
+/** 飞牌动画的起点：屏幕正中央，不依赖任何 DOM 或写死坐标（窗口尺寸变了也跟着变）。 */
+function flyOriginPoint(): DealTargetPoint {
+  return { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 }
 
-function renderHandStack(group: HandDisplayGroup, animatedDrawCount: number, handLength: number): string {
-  const { card, indices } = group;
-  if (indices.length === 1) {
-    const index = indices[0];
-    return renderCard(group.sample, true, index >= handLength - animatedDrawCount ? "dealing-card" : "", index);
-  }
-  const count = indices.length;
-  const visual = cardVisual(card);
-  const selected = selectedHandIndex !== null && indices.includes(selectedHandIndex) ? "selected" : "";
-  const toggleIndex = selectedHandIndex !== null && indices.includes(selectedHandIndex) ? selectedHandIndex : indices[0];
-  const dealing = indices.some((index) => index >= handLength - animatedDrawCount) ? "dealing-card" : "";
-  const layers = Array.from({ length: count - 1 }, (_, layer) => `<span class="stack-layer" style="--layer:${layer + 1}"></span>`).join("");
-  const sampleInstance = typeof group.sample === "string" ? undefined : group.sample;
-  const markBadge = sampleInstance?.marks.length
-    ? sampleInstance.marks.map((mark) => `<span class="card-badge card-mark-badge" title="${escapeAttr(mark.name)}">${escapeHtml(mark.badge ?? `印：${mark.name}`)}</span>`).join("")
-    : "";
-  const description = customCardDescription(card);
-  const descriptionAttrs = cardDescriptionAttributes(card, `hand:${toggleIndex}`);
-  return `<button class="card-stack ${visual.cls} ${description ? "has-description" : ""}" style="--stack-size:${count}${visual.topColor ? `;--card-top-color:${visual.topColor}` : ""}" data-card="${escapeAttr(card)}" data-card-index="${toggleIndex}"${descriptionAttrs}>
-    ${layers}
-    <span class="card ${visual.cls} ${selected} ${dealing} stack-top">
-      <span class="card-badges">${markBadge}</span>
-      <span class="stack-count">${count}×</span>
-      <span class="formula"${cardFormulaStyle(card, visual)}>${visual.formula}</span>
-      <span class="kind">${visual.kind}</span>
-    </span>
-  </button>`;
+/**
+ * 开局发牌和对手加牌的终点：玩家头像卡片的正中心。
+ * 新布局下头像卡分两处，按 data-seat 认人：
+ *   - 自己的头像 → .self-seat>.player[data-seat]（手牌区标题栏里那条紧凑卡）；
+ *   - 对手 / 其它席位 → .opponents-row>.player[data-seat]（顶部横排）。
+ * 两者都量不到（起始界面等）才退到 .handbar、再退 .board，只为不让动画落空。
+ */
+function dealAnimationTargetPoint(seatId: string): DealTargetPoint | undefined {
+  const seatCard = document.querySelector<HTMLElement>(
+    `.self-seat>.player[data-seat="${CSS.escape(seatId)}"], .opponents-row>.player[data-seat="${CSS.escape(seatId)}"]`,
+  );
+  return pointOf(seatCard) ?? pointOf(document.querySelector(".handbar")) ?? pointOf(document.querySelector(".board"));
+}
+
+/**
+ * 量取终点并回填 CSS 变量。必须在 app.innerHTML 之后、布局算完之后调用（render() 末尾），
+ * 因为 renderDrawAnimations 是在拼模板字符串时就跑完了，那一刻新 DOM 还没挂上。
+ * 回填 --dx/--dy 会重新触发 drawCardFly 的插值，所以量到的新坐标立刻生效。
+ */
+function applyDrawAnimationTargets(): void {
+  const cards = document.querySelectorAll<HTMLElement>(".draw-fx-layer .draw-fx-card");
+  if (cards.length === 0) return;
+  const center = flyOriginPoint();
+  const targets = insertion ? prepareHandInsertion(insertion.groups, insertion.first, insertion.animation.startedAt) : [];
+  cards.forEach((card) => {
+    const measurement = dealFlyMeasurements.get(card.dataset.dealKey ?? "");
+    if (!measurement) return;
+    const slot = measurement.handOffset === undefined ? undefined : targets[measurement.handOffset];
+    const target = slot ? rectCenter(slot) : dealAnimationTargetPoint(measurement.seatId);
+    if (!target) return;
+    if (slot) {
+      card.style.setProperty("--sx", String(slot.width / 70));
+      card.style.setProperty("--sy", String(slot.height / 92));
+    }
+    card.style.setProperty("--dx", `${(target.x - center.x).toFixed(1)}px`);
+    card.style.setProperty("--dy", `${(target.y - center.y).toFixed(1)}px`);
+  });
 }
 
 function renderDrawAnimations(): string {
   const now = Date.now();
-  drawAnimations = drawAnimations.filter((animation) => now - animation.startedAt < animation.duration + 120);
+  drawAnimations = drawAnimations.filter((animation) => now - animation.startedAt < animation.duration);
   if (drawAnimations.length === 0) return "";
+  // 终点每帧在 render() 末尾重新量（见 applyDrawAnimationTargets），这里只重置「哪个 key 飞哪个席位」。
+  dealFlyMeasurements = new Map();
+  const keySeq = ++dealFlyKeySeq;
   return `
-    <div class="draw-fx-layer" aria-hidden="true">
+    <div class="draw-fx-layer" aria-hidden="true" inert>
       ${drawAnimations
       .map((animation) => {
         const player = game?.players.find((seat) => seat.id === animation.seatId);
-        const visibleCount = Math.min(animation.count, animation.opening ? 6 : 4);
+        const own = insertion?.animation === animation ? insertion : undefined;
+        const visibleCount = animation.opening ? Math.min(animation.count, 6) : animation.count;
         const elapsed = now - animation.startedAt;
         const label = animation.opening ? "发牌" : `摸牌 x${animation.count}`;
         return Array.from({ length: visibleCount }, (_, index) => {
-          const target = drawAnimationTarget(animation.seatId);
-          const delay = Math.min(index * 70, 360);
-          const duration = Math.max(640, animation.duration - delay);
-          const playheadDelay = Math.min(delay - elapsed, delay);
-          return `<div class="draw-fx-card ${animation.opening ? "opening" : ""}" style="--i:${index}; --dx:${target.dx}; --dy:${target.dy}; animation-delay:${playheadDelay}ms; animation-duration:${duration}ms;">
-              <span>${label}</span>
-              <small>${escapeHtml(player?.nickname ?? "")}</small>
+          const dealKey = `${keySeq}:${animation.id}:${index}`;
+          const front = own && player?.hand[own.first + index];
+          dealFlyMeasurements.set(dealKey, { seatId: animation.seatId, handOffset: front ? index : undefined });
+          const delay = animation.opening ? Math.min(index * 70, 360) : flightDelay(index);
+          const duration = animation.opening ? animation.duration - delay : DRAW_FLIGHT_MS;
+          const playheadDelay = delay - elapsed;
+          const spread = animation.origin ? 0 : (index - (visibleCount - 1) / 2) * Math.min(15, 220 / visibleCount);
+          const face = front ? `<div class="flight-flip"><div class="flight-back"></div><div class="flight-front">${renderCard(front)}</div></div>`
+            : animation.origin ? "" : `<span>${label}</span><small>${escapeHtml(player?.nickname ?? "")}</small>`;
+          return `<div class="draw-fx-card ${animation.opening ? "opening" : ""} ${animation.origin ? "from-removal" : ""} ${front ? "to-hand" : ""}" data-deal-key="${escapeAttr(dealKey)}" style="--spread:${spread}px; animation-delay:${playheadDelay}ms; animation-duration:${duration}ms;">
+              ${face}
             </div>`;
         }).join("");
       })
@@ -1730,28 +1971,116 @@ function renderDrawAnimations(): string {
   `;
 }
 
-function drawAnimationTarget(seatId: string): { dx: string; dy: string } {
-  const visible = visibleSeat();
-  if (visible?.id === seatId) return { dx: "calc(50vw - 250px)", dy: "calc(100vh - 410px)" };
-  const index = game?.players.findIndex((seat) => seat.id === seatId) ?? 0;
-  return { dx: "calc(-120px)", dy: `${-164 + index * 74}px` };
+type ProductGroupView = ClientGame["zones"]["products"][number];
+/** 组里的一张牌：经典模式是 CardId，自定义规则模式是带实例状态的 CardInstance。 */
+type ProductCardView = ProductGroupView["cards"][number];
+
+/** 铀牌面上那个「寿命 N」角标：经典模式读组上的 radiationLeft，自定义规则读实例计数。 */
+function productLifeBadge(product: ProductGroupView, card: ProductCardView): string | undefined {
+  if (cardIdOf(card) !== "U") return undefined;
+  const life = typeof card === "string" ? ("radiationLeft" in product ? product.radiationLeft : undefined) : (card.counters.life as number | undefined);
+  return life !== undefined ? `寿命 ${life}` : undefined;
 }
 
-function renderProduct(product: ClientGame["zones"]["products"][number]): string {
-  return `<div class="product">
+function renderProductCard(product: ProductGroupView, card: ProductCardView): string {
+  return renderCard(card, false, "", undefined, productLifeBadge(product, card));
+}
+
+/** 组里多于 1 张牌（沉淀 / 气体 / 微溶物……）：保留外层组容器 —— 边框 + 「化学式 (种类)」标题 + 牌。
+    data-product-kind 是生成物区物理（products-physics.ts）唯一的种类来源：gas 上浮、其余下沉。 */
+function renderProductGroup(product: ProductGroupView): string {
+  return `<div class="product" data-product-kind="${escapeAttr(product.kind)}" data-product-id="${escapeAttr(product.id)}">
     <strong>${productTitleHtml(product)}</strong>
-    <div class="card-grid">${product.cards
-      .map((card) => {
-        const id = cardIdOf(card);
-        const life = typeof card === "string" ? ("radiationLeft" in product ? product.radiationLeft : undefined) : (card.counters.life as number | undefined);
-        return renderCard(card, false, "", undefined, id === "U" && life !== undefined ? `寿命 ${life}` : undefined);
-      })
-      .join("")}</div>
+    <div class="card-grid">${product.cards.map((card) => renderProductCard(product, card)).join("")}</div>
   </div>`;
+}
+
+/** 组里只有 1 张牌（金 / 铀这类特殊物质）：不套 .product 那层「标题 + 边框」组容器，只留一张牌。
+    同类有 N 组时并成一张，左上角挂 ×N 角标 —— 而不是并排画 N 个写着同一个名字的大框。
+    外层 .product-single 现在**永远**要输出（以前单张时省掉了）：生成物区物理按容器直接子元素
+    取实体，还要从 data-product-kind 上分辨气体 / 沉淀，裸牌会让「单张的气体」被当成沉淀往下沉。 */
+function renderSingleProduct(product: ProductGroupView, card: ProductCardView, ids: string[]): string {
+  const count = ids.length;
+  const title = count > 1 ? ` title="${escapeAttr(product.label)} × ${count}"` : "";
+  const badge = count > 1 ? `<span class="product-count">×${count}</span>` : "";
+  return `<div class="product-single" data-product-kind="${escapeAttr(product.kind)}" data-product-id="${escapeAttr(product.id)}" data-stack-ids="${escapeAttr(ids.join(" "))}"${title}>
+    ${renderProductCard(product, card)}${badge}
+  </div>`;
+}
+
+/**
+ * 生成物区渲染入口：`.products-zone` 里的内容全部由它出。
+ *   1. 一组只有 1 张牌 → 不渲染 .product 组容器（金 / 铀不再俄罗斯套娃），但外面仍套一层
+ *      .product-single：生成物区物理要靠 data-product-kind 分辨气体 / 沉淀，裸牌会让单张气体往下沉。
+ *   2. 一组多于 1 张牌 → 保留组容器（沉淀要靠「化学式 (种类)」这层标题才读得懂）。
+ *   3. 同类单张牌有 N 组 → 并成一张牌 + ×N 角标，不再并排画 N 个大框。
+ * 合并键带上寿命角标：剩余寿命不同的两张铀状态本来就不同，不合并。
+ */
+function renderProducts(products: readonly ProductGroupView[]): string {
+  type Slot = { kind: "single"; product: ProductGroupView; card: ProductCardView; ids: string[] } | { kind: "group"; product: ProductGroupView };
+  const slots: Slot[] = [];
+  const merged = new Map<string, Extract<Slot, { kind: "single" }>>();
+  for (const product of products) {
+    // 空组理论上不会存在（引擎每次消耗后都会滤掉 cards.length === 0 的组），
+    // 但快照可能来自另一套规则，这里直接跳过，免得下面取牌号时读到 undefined。
+    if (product.cards.length === 0) continue;
+    if (product.cards.length > 1) {
+      slots.push({ kind: "group", product });
+      continue;
+    }
+    const card = product.cards[0];
+    const key = `${cardIdOf(card)}|${productLifeBadge(product, card) ?? ""}`;
+    const slot = merged.get(key);
+    if (slot) {
+      slot.ids.push(product.id);
+      continue;
+    }
+    const single = { kind: "single" as const, product, card, ids: [product.id] };
+    merged.set(key, single);
+    slots.push(single);
+  }
+  return slots.map((slot) => (slot.kind === "single" ? renderSingleProduct(slot.product, slot.card, slot.ids) : renderProductGroup(slot.product))).join("");
 }
 
 function renderModal(): string {
   if (!modal) return "";
+  if (modal.kind === "settings") {
+    return renderSettingsModal();
+  }
+  if (modal.kind === "leaderboard") {
+    return renderLeaderboardModal();
+  }
+  if (modal.kind === "profile") {
+    // 弹窗开着时退出登录（或 refreshAuth 撞上 401 清空 currentUser）会让它没有内容可渲染。
+    // 顺手把状态也清掉——否则下次登录时这个 modal 会突然自己弹出来（renderProfileModal 只能返回空串）。
+    // 和 renderSettingsModal 里「停在不该看的页签就拨回常规设置」是同一种就地纠正。
+    if (!currentUser) {
+      modal = null;
+      return "";
+    }
+    return renderProfileModal();
+  }
+  if (modal.kind === "invite") {
+    // 权限不足时不在这里清 modal：renderInviteModal 自己会输出「只有超级管理员可以访问」的拒绝面板，
+    // 和它还是独立页面时的表现一致（那时也是靠 renderInvitePage 里的 allowed 兜底）。
+    return renderInviteModal();
+  }
+  if (modal.kind === "activation") {
+    return renderActivationModal();
+  }
+  if (modal.kind === "lucky") {
+    return `
+      <div class="modal-backdrop" data-backdrop-dismiss>
+        <section class="modal panel lucky-dialog" role="dialog" aria-modal="true" aria-labelledby="luckyTitle">
+          <div class="modal-head"><h2 id="luckyTitle">今日幸运值</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
+          <p class="lucky-value">你今天的幸运值：<strong>${modal.value}</strong></p>
+          <p class="muted">${currentUser
+        ? "和你的账号绑定，每天 0 点后重新生成，换台设备也是同一个数。"
+        : "按本机记录，每天 0 点后重新生成；登录后会改为跟账号走。"}纯属娱乐，不影响发牌与判定。</p>
+        </section>
+      </div>
+    `;
+  }
   if (modal.kind === "credits") {
     return `
       <div class="modal-backdrop">
@@ -1853,7 +2182,7 @@ function renderModal(): string {
     if (currentUser) return "";
     const title = modal.mode === "login" ? "登录账号" : "注册账号";
     return `
-      <div class="modal-backdrop">
+      <div class="modal-backdrop" data-backdrop-dismiss>
         <section class="modal panel">
           <div class="modal-head"><h2>${title}</h2><button class="btn ghost" data-act="guest-continue">游客继续</button></div>
           ${modal.error ? `<div class="form-error">${escapeHtml(modal.error)}</div>` : ""}
@@ -1877,8 +2206,9 @@ function renderModal(): string {
   }
   if (modal.kind === "actions") {
     const actionModal = modal;
+    const drawPromptClass = actionModal.drawPrompt ? " draw-prompt-backdrop" : " play-choice-backdrop";
     return `
-    <div class="modal-backdrop">
+    <div class="modal-backdrop${drawPromptClass}"${actionModal.forced ? "" : " data-backdrop-dismiss"}>
       <section class="modal panel">
         <div class="modal-head"><h2>${actionModal.titleHtml ?? escapeHtml(actionModal.title)}</h2>${actionModal.forced && canExitCurrentRoom() ? `<button class="player-kick room-exit" data-act="leave-room">退出</button>` : actionModal.forced ? "" : `<button class="btn ghost" data-act="modal-close">关闭</button>`}</div>
         <div class="actions modal-actions ${actionModal.submitting ? "submitting" : ""}" aria-busy="${actionModal.submitting ? "true" : "false"}">
@@ -1892,217 +2222,24 @@ function renderModal(): string {
   return "";
 }
 
-function renderPageShell(title: string, body: string, actions = ""): void {
-  const interaction = captureInteractionSnapshot();
-  app.innerHTML = `
-    <div class="shell management-shell">
-      <header class="topbar">
-        <div class="brand">
-          <button class="mark" type="button" data-act="open-credits" aria-label="查看项目信息">Ion</button>
-          <div><h1>${title}</h1><span>离子风暴管理中心</span></div>
-        </div>
-        <div id="timer" class="timer"><strong>--</strong><span>管理</span></div>
-        <div class="top-actions">
-          ${actions}
-          <button class="btn" data-act="go-home">返回主界面</button>
-        </div>
-      </header>
-      <main class="management-page">
-        ${body}
-      </main>
-      ${renderDialog()}
-      ${renderPasswordConfirm()}
-      ${renderModal()}
-    </div>
-  `;
-  bind();
-  restoreInteractionSnapshot(interaction);
-}
+/**
+ * 「用户管理」页签的内容，也就是管理员后台。原 renderUserPage() 的整块模板原样搬过来，
+ * 只去掉 renderPageShell 那一层页面骨架，改为返回可直接塞进页签容器的 HTML。
+ * 这里只保留管理别人的工具：用户列表、禁用/启用、身份与权限、积分调整、批量操作。
+ * 「编辑个人资料」「专属房间号」「胜利音效」「兑换码」都已移到个人中心（renderProfileModal），
+ * 「工单/申请」在「工单管理」页签里（renderTicketsPane），所以这个工具条里都不再出现。
+ */
 
-function renderUserPage(): void {
-  const self = currentUser;
-  const superAdmin = Boolean(self?.superAdmin);
-  const body = `
-        ${userPageError ? `<div class="form-error">${escapeHtml(userPageError)}</div>` : ""}
-        <div class="user-table-wrap">
-          <table class="user-table user-management-table">
-            <thead>
-              <tr>
-                <th>昵称</th><th>用户名</th><th>总局</th><th>胜局</th><th>今日</th><th>积分</th><th>注册使用的邀请码</th><th>账号状态</th><th>身份</th><th>颜色</th><th class="management-expiry-column">到期</th><th>最后登录</th><th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${managedUsers.map((user) => renderUserRow(user, self)).join("")}
-            </tbody>
-          </table>
-        </div>
-  `;
-  renderPageShell(
-    "用户管理",
-    body,
-    `
-      ${superAdmin ? `<button class="btn" data-act="download-users-csv">下载 CSV</button>` : ""}
-      ${superAdmin ? `<button class="btn" data-act="go-invite">邀请码</button>` : ""}
-      ${superAdmin ? `<button class="btn" data-act="go-activation">激活码</button>` : ""}
-      ${superAdmin ? `<button class="btn" data-act="edit-permissions">权限</button>` : ""}
-      ${superAdmin ? `<button class="btn" data-act="edit-custom-presets">自定义模式</button>` : ""}
-      ${superAdmin ? `<button class="btn" data-act="edit-tax-settings">税收管理</button>` : ""}
-      <button class="btn" data-act="redeem-activation">兑换激活码</button>
-      <button class="btn" data-act="submit-ticket">工单/申请</button>
-    `,
-  );
-}
-
-function renderUserRow(user: PublicUser, self?: PublicUser): string {
-  const isSelf = self?.id === user.id;
-  const canSuperManage = Boolean(self?.superAdmin && !user.superAdmin);
-  const canSelfLeaderboardManage = Boolean(self?.superAdmin && isSelf);
-  const canAdminManage = Boolean(self && (self.role === "admin" || self.role === "admin-advanced") && user.role !== "admin" && user.role !== "admin-advanced" && !user.superAdmin);
-  const musicAccess = winMusicControlAccess(user, self);
-  const musicControls = musicAccess.canManage || musicAccess.canDownload
-    ? `<button class="btn" data-act="open-win-music" data-user-id="${escapeAttr(user.id)}">胜利音效</button>`
-    : "";
-  const canManageReservedCodes = Boolean(
-    isSelf || self?.superAdmin || (self && (self.role === "admin" || self.role === "admin-advanced") &&
-      (user.role === "advanced" || user.role === "normal") && !user.superAdmin),
-  );
-  return `
-    <tr class="user-row" data-user-id="${escapeAttr(user.id)}">
-      <td><strong style="color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong></td>
-      <td><span class="username-text">@${escapeHtml(user.username)}</span></td>
-      <td>${user.gamesPlayed}</td>
-      <td>${user.gamesWon}</td>
-      <td>${user.todayGamesWon}/${user.todayGamesPlayed}</td>
-      <td>${user.points}</td>
-      <td>${escapeHtml(user.inviteCodeUsed ?? "")}</td>
-      <td>${user.disabled ? "账号已禁用" : user.hiddenFromLeaderboard ? "仅排行榜隐藏" : "正常"}${user.disabledPermanent || user.leaderboardHiddenPermanent ? " / 永久" : ""}${user.hideFromLeaderboardWhileDisabled && user.disabled ? " / 同步移出排行榜" : ""}${user.nicknameChangeDisabled ? " / 禁止自改昵称" : ""}</td>
-      <td>${escapeHtml(roleLabel(user.role))}${user.subtitle ? ` / ${escapeHtml(user.subtitle)}` : ""}</td>
-      <td>${escapeHtml(user.nicknameColor)}</td>
-      <td class="management-expiry-column">${escapeHtml(expirySummary(user))}</td>
-      <td>${user.lastLoginAt ? escapeHtml(formatDate(user.lastLoginAt)) : ""}</td>
-      <td>
-        <button class="btn primary" data-act="open-user-edit" data-user-id="${escapeAttr(user.id)}">编辑</button>
-        ${canSuperManage || canAdminManage || canSelfLeaderboardManage ? `<button class="btn warn" data-act="open-user-disable" data-user-id="${escapeAttr(user.id)}">${user.disabled || user.hiddenFromLeaderboard ? "解禁/禁用" : "禁用"}</button>` : ""}
-        ${canSuperManage ? `<button class="btn warn" data-act="delete-user" data-user-id="${escapeAttr(user.id)}">删除</button>` : ""}
-        ${canManageReservedCodes ? `<button class="btn" data-act="open-reserved-room-codes" data-user-id="${escapeAttr(user.id)}">专属房间号</button>` : ""}
-        ${musicControls}
-      </td>
-    </tr>
-  `;
-}
-
-function renderInvitePage(): void {
-  const allowed = Boolean(currentUser?.superAdmin);
-  const body = !allowed
-    ? `<div class="panel management-denied">只有超级管理员可以访问邀请码管理。</div>`
-    : `
-      ${invitePageError ? `<div class="form-error">${escapeHtml(invitePageError)}</div>` : ""}
-      <div class="user-table-wrap">
-        <table class="user-table">
-          <thead>
-            <tr><th>邀请码</th><th>注册额度</th><th>已注册</th><th>失效时间</th><th>注册身份</th><th>初始积分</th><th>初始头衔</th><th>昵称颜色</th><th>专属房间号</th><th>初始权限</th><th>自定义模式额度</th><th>管理员期限</th><th>高级期限</th><th>高级 AI</th><th>创建时间</th><th>操作</th></tr>
-          </thead>
-          <tbody>
-            ${invitations.map(renderInviteRow).join("")}
-          </tbody>
-        </table>
-      </div>
-    `;
-  renderPageShell("邀请码管理", body, allowed ? `<button class="btn primary" data-act="new-invite">新邀请码</button>` : "");
-}
-
-function renderInviteRow(invite: InvitationCode): string {
-  return `
-    <tr>
-      <td>${escapeHtml(invite.code)}</td>
-      <td>${escapeHtml(invitationUseSummary(invite))}</td>
-      <td>${invite.registrations?.length ?? 0}</td>
-      <td>${invite.expiresAt ? escapeHtml(formatDate(Date.parse(invite.expiresAt))) : "永久"}</td>
-      <td>${escapeHtml(roleLabel(invite.role))}</td>
-      <td>${invite.initialPoints}</td>
-      <td>${escapeHtml(invite.initialTitle ?? "")}</td>
-      <td>${escapeHtml(invite.initialNicknameColor ?? "")}</td>
-      <td>${escapeHtml(reservedRoomCodeGrantSummary(invite.reservedRoomCodeMode))}</td>
-      <td>${escapeHtml(invitationPermissionSummary(invite.permissions))}</td>
-      <td>${escapeHtml(customModeLimitGrantSummary(invite.customModeLimits))}</td>
-      <td>${escapeHtml(invitationGrantSummary(invite, "admin"))}</td>
-      <td>${escapeHtml(invitationGrantSummary(invite, "advanced"))}</td>
-      <td>${escapeHtml(advancedAiGrantSummary(invite))}</td>
-      <td>${escapeHtml(formatDate(invite.createdAt))}</td>
-      <td><button class="btn primary" data-act="edit-invite" data-code="${escapeAttr(invite.code)}">编辑</button><button class="btn danger" data-act="delete-invite" data-code="${escapeAttr(invite.code)}">删除</button></td>
-    </tr>
-  `;
-}
-
-function renderActivationPage(): void {
-  const allowed = Boolean(currentUser?.superAdmin);
-  const body = !allowed
-    ? `<div class="panel management-denied">只有超级管理员可以访问激活码管理。</div>`
-    : `
-      ${activationPageError ? `<div class="form-error">${escapeHtml(activationPageError)}</div>` : ""}
-      <div class="user-table-wrap">
-        <table class="user-table activation-management-table">
-          <thead><tr><th>激活码</th><th>类型/策略</th><th>次数</th><th>滚动周期</th><th>失效时间</th><th>积分</th><th>头衔</th><th>昵称颜色</th><th>专属房间号</th><th>管理员</th><th>高级用户</th><th>高级 AI</th><th class="management-permission-column">权限</th><th>自定义模式额度</th><th>已使用</th><th>操作</th></tr></thead>
-          <tbody>${activationCodes.map(renderActivationRow).join("")}</tbody>
-        </table>
-      </div>
-    `;
-  renderPageShell(
-    "激活码管理",
-    body,
-    allowed
-      ? `<button class="btn primary" data-act="new-activation">新激活码</button><button class="btn" data-act="grant-points">发送激活码红包</button><button class="btn" data-act="bulk-grant-points">一键发放积分</button>`
-      : "",
-  );
-}
-
-function renderActivationRow(code: ActivationCode): string {
-  const pointDistribution = code.kind === "point-distribution";
-  const distributedPoints = code.redemptions.reduce((sum, redemption) => sum + (redemption.points ?? 0), 0);
-  const points = pointDistribution ? `总 ${code.totalPoints ?? 0} / 剩 ${(code.totalPoints ?? 0) - distributedPoints}` : String(code.points);
-  return `
-    <tr>
-      <td>${escapeHtml(code.code)}</td>
-      <td>${pointDistribution ? (code.distributionMode === "equal" ? "积分均分" : "积分瓜分") : escapeHtml(activationPolicyLabel(code.usePolicy))}</td>
-      <td>${code.usePolicy === "unlimited" ? "不限" : code.maxUses}</td>
-      <td>${!pointDistribution && code.windowMs ? `${Math.round(code.windowMs / 86_400_000)} 日` : ""}</td>
-      <td>${code.expiresAt ? escapeHtml(formatDate(Date.parse(code.expiresAt))) : "永久"}</td>
-      <td>${escapeHtml(points)}</td>
-      <td>${pointDistribution ? "不改变" : escapeHtml(activationTitleSummary(code))}</td>
-      <td>${pointDistribution ? "不改变" : escapeHtml(activationNicknameColorSummary(code))}</td>
-      <td>${pointDistribution ? "不赠送" : escapeHtml(reservedRoomCodeGrantSummary(code.reservedRoomCodeMode))}</td>
-      <td>${pointDistribution ? "不改变" : escapeHtml(activationGrantSummary(code, "admin"))}</td>
-      <td>${pointDistribution ? "不改变" : escapeHtml(activationGrantSummary(code, "advanced"))}</td>
-      <td>${pointDistribution ? "不改变" : escapeHtml(advancedAiGrantSummary(code))}</td>
-      <td class="management-permission-column">${pointDistribution ? "不改变" : escapeHtml(invitationPermissionSummary(code.permissions))}</td>
-      <td>${pointDistribution ? "不改变" : escapeHtml(customModeLimitGrantSummary(code.customModeLimits, code.customModeLimitDurationMs))}</td>
-      <td>${code.redemptions.length}</td>
-      <td><button class="btn primary" data-act="${pointDistribution ? "edit-point-distribution" : "edit-activation"}" data-code="${escapeAttr(code.code)}">编辑</button><button class="btn danger" data-act="delete-activation" data-code="${escapeAttr(code.code)}">删除</button></td>
-    </tr>
-  `;
-}
-
-function renderTicketPage(): void {
-  const allowed = Boolean(currentUser);
-  const admin = isAdminUser(currentUser);
-  const body = !allowed
-    ? `<div class="panel management-denied">请先登录后查看工单。</div>`
-    : `
-      ${ticketPageError ? `<div class="form-error">${escapeHtml(ticketPageError)}</div>` : ""}
-      <div class="user-table-wrap">
-        <table class="user-table">
-          <thead><tr>${admin
-      ? "<th>类型</th><th>提交用户</th><th>内容</th><th>范围</th><th>状态</th><th>提交时间</th><th>封禁时间</th><th>封禁截止</th><th>封禁执行者</th><th>回复时间</th><th>回复者</th><th>回复</th><th>操作</th>"
-      : "<th>类型</th><th>内容</th><th>状态</th><th>提交时间</th><th>回复时间</th><th>回复</th>"
-    }</tr></thead>
-          <tbody>${requests.map((request) => renderTicketRow(request, admin)).join("")}</tbody>
-        </table>
-      </div>
-    `;
-  renderPageShell("工单管理", body, allowed ? `<button class="btn primary" data-act="submit-ticket">提交工单/申请</button>` : "");
-}
-
-function renderLeaderboardPage(): void {
+/**
+ * 「工单管理」页签的内容。原 renderTicketPage() 的整块模板原样搬过来，
+ * 只去掉 renderPageShell 那一层页面骨架，改为返回可直接塞进页签容器的 HTML。
+ * 管理员：完整工单列表 + 批复/回复；普通用户：只读列表（自己提交的内容 + 管理员回复），无操作列。
+ */
+/**
+ * 排行榜弹窗。原 renderLeaderboardPage() 的整块内容原样搬过来，只去掉 renderPageShell
+ * 那层页面骨架，改为返回可直接塞进弹窗的 HTML（数据获取仍在 loadLeaderboard 里，未改动）。
+ */
+function renderLeaderboardModal(): string {
   const currentOutsideList = Boolean(
     leaderboard?.current && !leaderboard.entries.some((entry) => entry.id === leaderboard!.current!.id),
   );
@@ -2135,7 +2272,16 @@ function renderLeaderboardPage(): void {
       : ""
     }
     `;
-  renderPageShell("排行榜", body);
+  // 弹窗结构与 renderSettingsModal 一致：.modal-backdrop > section.modal，因此同样吃到
+  // #app.modal-entering 的入场动画（淡入 + 轻微上浮，见 styles.css）。
+  return `
+    <div class="modal-backdrop" data-backdrop-dismiss>
+      <section class="modal panel leaderboard-dialog" role="dialog" aria-modal="true" aria-labelledby="leaderboardTitle">
+        <div class="modal-head"><h2 id="leaderboardTitle">排行榜</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
+        ${body}
+      </section>
+    </div>
+  `;
 }
 
 function renderLeaderboardRow(entry: LeaderboardEntry, current: boolean): string {
@@ -2151,44 +2297,10 @@ function renderLeaderboardRow(entry: LeaderboardEntry, current: boolean): string
   `;
 }
 
-function renderTicketRow(request: UserRequestView, admin: boolean): string {
-  const from = managedUsers.find((user) => user.id === request.fromUserId);
-  const replyUser = managedUsers.find((user) => user.id === request.replyUserId);
-  const banUser = managedUsers.find((user) => user.id === request.banSnapshot?.disabledBy);
-  if (!admin) {
-    return `
-      <tr>
-        <td>${escapeHtml(requestKindLabel(request.kind))}</td>
-        <td>${escapeHtml(request.requestedNickname ?? request.text)}</td>
-        <td>${escapeHtml(requestStatusLabel(request.status))}</td>
-        <td>${escapeHtml(formatDate(request.createdAt))}</td>
-        <td>${request.repliedAt ? escapeHtml(formatDate(request.repliedAt)) : ""}</td>
-        <td>${escapeHtml(request.reply ?? "")}</td>
-      </tr>
-    `;
-  }
-  return `
-    <tr>
-      <td>${escapeHtml(requestKindLabel(request.kind))}</td>
-      <td>${escapeHtml(from ? `${from.nickname} / @${from.username}` : request.fromUserId)}</td>
-      <td>${escapeHtml(request.requestedNickname ?? request.text)}</td>
-      <td>${request.privateToSuperAdmin ? "仅超级管理员" : "管理员可见"}</td>
-      <td>${escapeHtml(requestStatusLabel(request.status))}</td>
-      <td>${escapeHtml(formatDate(request.createdAt))}</td>
-      <td>${request.banSnapshot?.disabledAt ? escapeHtml(formatDate(request.banSnapshot.disabledAt)) : ""}</td>
-      <td>${request.banSnapshot?.disabledPermanent ? "永久" : request.banSnapshot?.disabledUntil ? escapeHtml(formatDate(Date.parse(request.banSnapshot.disabledUntil))) : ""}</td>
-      <td>${escapeHtml(banUser ? `${banUser.nickname} / @${banUser.username}` : request.banSnapshot?.disabledBy ?? "")}</td>
-      <td>${request.repliedAt ? escapeHtml(formatDate(request.repliedAt)) : ""}</td>
-      <td>${escapeHtml(replyUser ? `${replyUser.nickname} / @${replyUser.username}` : request.replyUserId ?? "")}</td>
-      <td>${escapeHtml(request.reply ?? "")}</td>
-      <td>${request.securityLogId ? `<button class="btn ai" data-act="download-security-log" data-log-id="${escapeAttr(request.securityLogId)}">下载日志</button>` : ""}${request.status === "open" ? `<button class="btn primary" data-act="review-ticket" data-request-id="${escapeAttr(request.id)}">${request.kind === "security" ? "忽略" : "批复"}</button>` : ""}</td>
-    </tr>
-  `;
-}
-
 function renderDialog(): string {
   if (!dialog) return "";
   if (dialog.kind === "edit-user") return renderEditUserDialog(dialog);
+  if (dialog.kind === "profile-edit") return renderProfileDialog(dialog);
   if (dialog.kind === "disable-user") return renderDisableUserDialog(dialog);
   if (dialog.kind === "delete-user") return renderDeleteUserDialog(dialog);
   if (dialog.kind === "edit-invite") return renderEditInviteDialog(dialog);
@@ -2218,1307 +2330,6 @@ function renderDialog(): string {
   return "";
 }
 
-function reservedRoomCodeAccess(target: PublicUser): { canAdd: boolean; canEdit: boolean; canDelete: boolean } {
-  const self = currentUser;
-  const own = self?.id === target.id;
-  const adminTarget = target.role === "advanced" || target.role === "normal";
-  const admin = Boolean(self && (self.role === "admin" || self.role === "admin-advanced") && adminTarget && !target.superAdmin);
-  return { canAdd: Boolean(self?.superAdmin), canEdit: Boolean(self?.superAdmin), canDelete: Boolean(own || self?.superAdmin || admin) };
-}
-
-function renderReservedRoomCodesDialog(state: Extract<DialogState, { kind: "reserved-room-codes" }>): string {
-  const target = managedUsers.find((user) => user.id === state.userId) ?? (currentUser?.id === state.userId ? currentUser : undefined);
-  if (!target) return "";
-  const codes = sortReservedRoomCodes(state.codes ?? reservedRoomCodesByUser.get(target.id) ?? target.reservedRoomCodes ?? []);
-  const access = reservedRoomCodeAccess(target);
-  const editing = state.editingCode;
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel reserved-codes-dialog">
-        <div class="modal-head"><h2>专属房间号</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        <p class="dialog-subtitle">${escapeHtml(target.nickname)} / @${escapeHtml(target.username)}${!access.canAdd && access.canDelete ? " · 你可以删除允许范围内的专属房间号" : ""}</p>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="reserved-code-list">
-          ${codes.length ? codes.map((code) => `<div class="reserved-code-item"><strong>${escapeHtml(code)}</strong>${access.canEdit && editing === code ? `<input id="reservedRoomCodeEdit" inputmode="numeric" value="${escapeAttr(code)}" aria-label="编辑专属房间号" />` : ""}<div class="reserved-code-actions">${access.canEdit ? `<button class="btn ghost" data-act="edit-reserved-room-code" data-code="${escapeAttr(code)}">${editing === code ? "取消编辑" : "编辑"}</button>${editing === code ? `<button class="btn primary" data-act="save-reserved-room-code" data-code="${escapeAttr(code)}">保存</button>` : ""}` : ""}${access.canDelete ? `<button class="btn ghost danger" data-act="delete-reserved-room-code" data-code="${escapeAttr(code)}">删除</button>` : ""}</div></div>`).join("") : `<p class="muted">暂无专属房间号。</p>`}
-        </div>
-        ${access.canAdd ? `<div class="reserved-code-add"><div class="field"><label>新增专属房间号</label><input id="reservedRoomCodeNew" inputmode="numeric" placeholder="输入房间号" /></div><button class="btn primary" data-act="add-reserved-room-code">添加</button></div>` : ""}
-      </section>
-    </div>`;
-}
-
-function renderWinMusicDialog(state: Extract<DialogState, { kind: "win-music" }>): string {
-  const user = managedUsers.find((item) => item.id === state.userId);
-  if (!user) return "";
-  const access = winMusicControlAccess(user, currentUser);
-  const uploaded = user.hasWinMusic;
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel win-music-dialog">
-        <div class="modal-head"><h2>胜利音效</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        <p class="muted">${escapeHtml(user.nickname)} / @${escapeHtml(user.username)}</p>
-        <div class="win-music-actions">
-          <button class="btn" data-act="play-music" data-user-id="${escapeAttr(user.id)}" ${uploaded && access.canPlay ? "" : "disabled"}>播放音效</button>
-          <button class="btn primary" data-act="upload-music" data-user-id="${escapeAttr(user.id)}" ${access.canManage ? "" : "disabled"}>上传音效</button>
-          <button class="btn" data-act="download-music" data-user-id="${escapeAttr(user.id)}" ${uploaded && access.canDownload ? "" : "disabled"}>下载音效</button>
-          <button class="btn danger" data-act="delete-music" data-user-id="${escapeAttr(user.id)}" ${uploaded && access.canManage ? "" : "disabled"}>删除音效</button>
-        </div>
-        <p class="muted win-music-limit">音效不能超过15s或10MB</p>
-      </section>
-    </div>
-  `;
-}
-
-function renderLogoutDialog(): string {
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel password-confirm-dialog">
-        <div class="modal-head"><h2>退出登录</h2><button class="btn ghost" data-act="dialog-close">取消</button></div>
-        <p class="muted">确定退出当前账号并返回主界面吗？</p>
-        <div class="top-actions">
-          <button class="btn" data-act="dialog-close">取消</button>
-          <button class="btn danger" data-act="confirm-logout">确定</button>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
-function renderEditUserDialog(state: Extract<DialogState, { kind: "edit-user" }>): string {
-  const user = managedUsers.find((item) => item.id === state.userId);
-  if (!user) return "";
-  const self = currentUser;
-  const canSuperManage = Boolean(self?.superAdmin && !user.superAdmin);
-  const canAdminManage = Boolean(self && (self.role === "admin" || self.role === "admin-advanced") && user.role !== "admin" && user.role !== "admin-advanced" && !user.superAdmin);
-  const isSelf = self?.id === user.id;
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel edit-dialog">
-        <div class="modal-head"><h2>编辑用户</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="setup-grid modal-grid">
-          <div class="field"><label>昵称</label><input id="editNickname" maxlength="24" value="${escapeAttr(user.nickname)}" ${isSelf || canSuperManage || canAdminManage ? "" : "disabled"} /></div>
-          <div class="field"><label>用户名</label><input value="@${escapeAttr(user.username)}" disabled /></div>
-          <div class="field"><label>新密码</label><input id="editPassword" type="password" maxlength="72" ${isSelf || canSuperManage ? "" : "disabled"} /></div>
-          <div class="field"><label>昵称颜色</label><input id="editNicknameColor" maxlength="7" value="${escapeAttr(user.nicknameColor)}" ${self?.superAdmin ? "" : "disabled"} /></div>
-          <div class="field"><label>积分</label><input id="editPoints" type="number" step="1" value="${user.points}" ${self?.superAdmin ? "" : "disabled"} /></div>
-          ${self?.superAdmin ? renderEditTaxRateFields(user) : ""}
-          <div class="field"><label>头衔</label><input id="editTitle" maxlength="24" value="${escapeAttr(user.title ?? "")}" ${self?.superAdmin ? "" : "disabled"} /></div>
-          ${self?.superAdmin ? renderEditAdvancedAiFields(user) : ""}
-          ${self?.superAdmin
-      ? `<div class="field"><label>用户权限</label><select id="editPermissionMode"><option value="default" ${user.permissionOverride ? "" : "selected"}>使用身份组默认</option><option value="custom" ${user.permissionOverride ? "selected" : ""}>自定义权限</option></select></div>
-               <div id="editPermissionFields" class="invite-permission-fields ${user.permissionOverride ? "" : "is-hidden"}">
-                 ${renderPermissionFields("edit", user.permissionOverride ?? user.permissions)}
-                 ${renderEditPermissionExpiryFields(user)}
-               </div>
-               <div class="field wide"><label>自定义模式额度</label><select id="editCustomModeLimitMode"><option value="default" ${user.customModeLimitOverride ? "" : "selected"}>使用全局最高设置</option><option value="custom" ${user.customModeLimitOverride ? "selected" : ""}>单独设置</option></select><small>这项设置独立于用户权限。</small></div>
-               <div id="editCustomModeLimitFields" class="invite-permission-fields ${user.customModeLimitOverride ? "" : "is-hidden"}">
-                 ${renderCustomModeLimitFields("editCustomMode", user.customModeLimitOverride ?? user.customModeLimits)}
-                 ${renderEditCustomModeLimitExpiryFields(user)}
-               </div>`
-      : ""
-    }
-          ${!isSelf && (canSuperManage || canAdminManage)
-      ? `<div class="field"><label>允许用户自行修改昵称</label><select id="editNicknameChangeDisabled"><option value="false" ${user.nicknameChangeDisabled ? "" : "selected"}>允许</option><option value="true" ${user.nicknameChangeDisabled ? "selected" : ""}>禁止</option></select></div>`
-      : ""
-    }
-          ${renderEditRoleFields(user, canSuperManage, canAdminManage)}
-        </div>
-        <div class="top-actions"><button class="btn primary" data-act="submit-user-edit" data-user-id="${escapeAttr(user.id)}">保存</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderEditRoleFields(user: PublicUser, canSuperManage: boolean, canAdminManage: boolean): string {
-  if (canSuperManage) {
-    return `
-      ${renderUserRoleGrantFields("Admin", "管理员", user.adminPermanent, user.adminExpiresAt)}
-      ${renderUserRoleGrantFields("Advanced", "高级用户", user.advancedPermanent, user.advancedExpiresAt)}
-    `;
-  }
-  if (canAdminManage && !user.advancedPermanent) {
-    return dateTimeField("editAdvancedExpiresAt", "高级用户截止时间", user.advancedExpiresAt, { wrapperClass: "wide" });
-  }
-  return "";
-}
-
-function renderEditPermissionExpiryFields(user: PublicUser): string {
-  const permanent = user.permissionOverridePermanent ?? true;
-  const expiresAt = user.permissionOverrideExpiresAt;
-  const mode = permanent ? "permanent" : expiresAt ? "absolute" : "relative";
-  return `
-    <div class="field"><label>权限覆盖期限方式</label><select id="editPermissionExpiryMode">
-      <option value="permanent" ${mode === "permanent" ? "selected" : ""}>永久</option>
-      <option value="relative" ${mode === "relative" ? "selected" : ""}>相对时长</option>
-      <option value="absolute" ${mode === "absolute" ? "selected" : ""}>绝对截止时间</option>
-    </select></div>
-    <div id="editPermissionExpiryRelativeField" class="field ${mode === "relative" ? "" : "is-hidden"}"><label>权限覆盖相对时长</label><div class="compound-input"><input id="editPermissionExpiryDurationAmount" type="number" min="1" step="1" value="30" /><select id="editPermissionExpiryDurationUnit"><option value="day" selected>日</option><option value="hour">小时</option></select></div></div>
-    ${dateTimeField("editPermissionExpiryExpiresAt", "权限覆盖截止时间", expiresAt, { wrapperId: "editPermissionExpiryAbsoluteField", hidden: mode !== "absolute" })}
-  `;
-}
-
-function renderEditCustomModeLimitExpiryFields(user: PublicUser): string {
-  const permanent = user.customModeLimitOverridePermanent ?? true;
-  const expiresAt = user.customModeLimitOverrideExpiresAt;
-  const mode = permanent ? "permanent" : expiresAt ? "absolute" : "relative";
-  return `
-    <div class="field"><label>自定义模式额度期限</label><select id="editCustomModeLimitExpiryMode">
-      <option value="permanent" ${mode === "permanent" ? "selected" : ""}>永久</option>
-      <option value="relative" ${mode === "relative" ? "selected" : ""}>相对时长</option>
-      <option value="absolute" ${mode === "absolute" ? "selected" : ""}>绝对截止时间</option>
-    </select></div>
-    <div id="editCustomModeLimitExpiryRelativeField" class="field ${mode === "relative" ? "" : "is-hidden"}"><label>相对时长</label><div class="compound-input"><input id="editCustomModeLimitExpiryDurationAmount" type="number" min="1" step="1" value="30" /><select id="editCustomModeLimitExpiryDurationUnit"><option value="day" selected>日</option><option value="hour">小时</option></select></div></div>
-    ${dateTimeField("editCustomModeLimitExpiryExpiresAt", "自定义模式额度截止时间", expiresAt, { wrapperId: "editCustomModeLimitExpiryAbsoluteField", hidden: mode !== "absolute" })}
-  `;
-}
-
-function renderUserRoleGrantFields(id: "Admin" | "Advanced", label: string, permanent: boolean, expiresAt?: string): string {
-  const mode = permanent ? "permanent" : expiresAt ? "absolute" : "default";
-  return `
-    <div class="field"><label>${label}身份</label><select id="edit${id}Mode">
-      <option value="default" ${mode === "default" ? "selected" : ""}>不授予</option>
-      <option value="absolute" ${mode === "absolute" ? "selected" : ""}>绝对截止时间</option>
-      <option value="permanent" ${mode === "permanent" ? "selected" : ""}>永久</option>
-    </select></div>
-    ${dateTimeField(`edit${id}ExpiresAt`, `${label}截止时间`, expiresAt, {
-    wrapperId: `edit${id}AbsoluteField`,
-    hidden: mode !== "absolute",
-  })}
-  `;
-}
-
-function renderDisableUserDialog(state: Extract<DialogState, { kind: "disable-user" }>): string {
-  const user = managedUsers.find((item) => item.id === state.userId);
-  if (!user) return "";
-  const superAdmin = Boolean(currentUser?.superAdmin);
-  const selfSuperAdmin = Boolean(currentUser?.superAdmin && currentUser.id === user.id);
-  const accountMode = user.disabledPermanent ? "permanent" : user.disabledUntil ? "temporary" : "none";
-  const leaderboardMode = user.leaderboardHiddenPermanent ? "permanent" : user.leaderboardHiddenUntil ? "temporary" : "none";
-  const scope = selfSuperAdmin ? "leaderboard" : superAdmin && user.hiddenFromLeaderboard && !user.disabled ? "leaderboard" : "account";
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel disable-dialog">
-        <div class="modal-head"><h2>禁用设置</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div id="accountBanWarning" class="ban-warning ${scope === "account" ? "" : "is-hidden"}">账号禁用后仍可登录和进行本地游戏，但不能创建或加入联机房间。</div>
-        <div id="leaderboardBanWarning" class="ban-warning leaderboard-only-warning ${scope === "leaderboard" ? "" : "is-hidden"}">${selfSuperAdmin ? "超级管理员只能将自己限期或永久从排行榜移除，不会禁用账号功能。" : "仅从排行榜移除不会限制登录、联机、游戏或其他账号功能。"}</div>
-        <div class="setup-grid modal-grid">
-          <div class="field"><label>用户</label><input value="${escapeAttr(user.nickname)} / @${escapeAttr(user.username)}" disabled /></div>
-          ${superAdmin ? `<div class="field"><label>禁用范围</label><select id="banScope" ${selfSuperAdmin ? "disabled" : ""}>${selfSuperAdmin ? "" : `<option value="account" ${scope === "account" ? "selected" : ""}>账号禁用</option>`}<option value="leaderboard" ${scope === "leaderboard" ? "selected" : ""}>仅从排行榜上移除</option></select></div>` : ""}
-          <div id="accountBanFields" class="ban-field-group ${scope === "account" ? "" : "is-hidden"}">
-            <div class="field"><label>账号禁用方式</label><select id="banAccountMode"><option value="none" ${accountMode === "none" ? "selected" : ""}>不禁用</option><option value="temporary" ${accountMode === "temporary" ? "selected" : ""}>限时禁用</option><option value="permanent" ${accountMode === "permanent" ? "selected" : ""}>永久禁用</option></select></div>
-            ${dateTimeField("banAccountUntil", "账号禁用截止时间", user.disabledUntil, { wrapperId: "banAccountUntilField", hidden: accountMode !== "temporary" })}
-            ${superAdmin ? `<div id="banHideLeaderboardField" class="field ${accountMode === "none" ? "is-hidden" : ""}"><label>禁用期间从排行榜移除</label><select id="banHideLeaderboard"><option value="false" ${user.hideFromLeaderboardWhileDisabled ? "" : "selected"}>否</option><option value="true" ${user.hideFromLeaderboardWhileDisabled ? "selected" : ""}>是</option></select></div>` : ""}
-          </div>
-          ${superAdmin
-      ? `<div id="leaderboardBanFields" class="ban-field-group ${scope === "leaderboard" ? "" : "is-hidden"}">
-                 <div class="field"><label>排行榜移除方式</label><select id="banLeaderboardMode"><option value="none" ${leaderboardMode === "none" ? "selected" : ""}>不禁用</option><option value="temporary" ${leaderboardMode === "temporary" ? "selected" : ""}>限时禁用</option><option value="permanent" ${leaderboardMode === "permanent" ? "selected" : ""}>永久禁用</option></select></div>
-                 ${dateTimeField("banLeaderboardUntil", "排行榜移除截止时间", user.leaderboardHiddenUntil, { wrapperId: "banLeaderboardUntilField", hidden: leaderboardMode !== "temporary" })}
-               </div>`
-      : ""
-    }
-        </div>
-        <div class="top-actions"><button class="btn warn" data-act="submit-user-disable" data-user-id="${escapeAttr(user.id)}">保存禁用设置</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderDeleteUserDialog(state: Extract<DialogState, { kind: "delete-user" }>): string {
-  const user = managedUsers.find((item) => item.id === state.userId);
-  if (!user) return "";
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel">
-        <div class="modal-head"><h2>删除用户</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <p class="muted">将删除 ${escapeHtml(user.nickname)} / @${escapeHtml(user.username)}，该操作不可撤销。</p>
-        <div class="top-actions"><button class="btn warn" data-act="submit-user-delete" data-user-id="${escapeAttr(user.id)}">确认删除</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderEditInviteDialog(state: Extract<DialogState, { kind: "edit-invite" }>): string {
-  const invite = state.code ? invitations.find((item) => item.code === state.code) : undefined;
-  const usePolicy = invite?.usePolicy ?? (invite?.remainingUses === null || !invite ? "unlimited" : "global-total");
-  const neverExpires = !invite?.expiresAt;
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel edit-dialog">
-        <div class="modal-head"><h2>${invite ? "编辑邀请码" : "新邀请码"}</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="setup-grid modal-grid">
-          <div class="field"><label>邀请码</label><input id="inviteCode" maxlength="32" value="${escapeAttr(invite?.code ?? "")}" ${invite ? "disabled" : ""} /></div>
-          <div class="field"><label>注册额度</label><select id="inviteUsePolicy"><option value="unlimited" ${usePolicy === "unlimited" ? "selected" : ""}>不限次数</option><option value="global-total" ${usePolicy === "global-total" ? "selected" : ""}>总次数上限</option><option value="global-window" ${usePolicy === "global-window" ? "selected" : ""}>滚动周期上限</option></select></div>
-          <div id="inviteMaxUsesField" class="field ${usePolicy === "unlimited" ? "is-hidden" : ""}"><label>最多注册次数</label><input id="inviteMaxUses" type="number" min="1" step="1" value="${invite?.maxUses ?? Math.max(1, (invite?.registrations?.length ?? 0) + (invite?.remainingUses ?? 1))}" /></div>
-          <div id="inviteWindowDaysField" class="field ${usePolicy === "global-window" ? "" : "is-hidden"}"><label>滚动周期</label><div class="compound-input"><input id="inviteWindowDays" type="number" min="1" step="1" value="${Math.max(1, Math.round((invite?.windowMs ?? 7 * 86_400_000) / 86_400_000))}" /><span>日</span></div></div>
-          <div class="field"><label>有效期限</label><select id="inviteExpiryMode"><option value="never" ${neverExpires ? "selected" : ""}>永久有效</option><option value="absolute" ${neverExpires ? "" : "selected"}>指定失效时间</option></select></div>
-          ${dateTimeField("inviteExpiresAt", "失效时间", invite?.expiresAt, { wrapperId: "inviteExpiresAtField", hidden: neverExpires })}
-          <div class="field"><label>注册身份</label><select id="inviteRole">${roleOptions(invite?.role ?? "normal", false)}</select></div>
-          <div class="field"><label>初始积分</label><input id="invitePoints" type="number" step="1" value="${invite?.initialPoints ?? 0}" /></div>
-          <div class="field"><label>初始头衔</label><input id="inviteTitle" maxlength="24" value="${escapeAttr(invite?.initialTitle ?? "")}" /></div>
-          <div class="field"><label>昵称颜色</label><input id="inviteNicknameColor" maxlength="7" placeholder="#008F8F" value="${escapeAttr(invite?.initialNicknameColor ?? "")}" /></div>
-          <div class="field"><label>初始权限</label><select id="invitePermissionMode"><option value="none" ${invite?.permissions ? "" : "selected"}>使用身份组默认</option><option value="custom" ${invite?.permissions ? "selected" : ""}>自定义权限</option></select></div>
-          <div id="invitePermissionFields" class="invite-permission-fields ${invite?.permissions ? "" : "is-hidden"}">${renderPermissionFields("invite", invite?.permissions)}</div>
-          <div class="field wide"><label>自定义模式额度</label><select id="inviteCustomModeLimitMode"><option value="default" ${invite?.customModeLimits ? "" : "selected"}>使用全局最高设置</option><option value="custom" ${invite?.customModeLimits ? "selected" : ""}>随邀请码永久发放特殊额度</option></select><small>注册成功后单独写入用户，不归入权限。</small></div>
-          <div id="inviteCustomModeLimitFields" class="invite-permission-fields ${invite?.customModeLimits ? "" : "is-hidden"}">${renderCustomModeLimitFields("inviteCustomMode", invite?.customModeLimits, { partial: true })}</div>
-          <div class="field wide"><label>专属房间号赠送</label><select id="inviteReservedRoomCodeMode"><option value="none" ${invite?.reservedRoomCodeMode ? "" : "selected"}>不赠送</option><option value="user-input" ${invite?.reservedRoomCodeMode === "user-input" ? "selected" : ""}>由用户输入</option><option value="random" ${invite?.reservedRoomCodeMode === "random" ? "selected" : ""}>随机生成</option></select><small>用户输入和随机生成均限制为最多 6 位数字；随机号可含前导 0。</small></div>
-          ${renderInvitationGrantFields(invite, "admin", "管理员", invite?.role ?? "normal")}
-          ${renderInvitationGrantFields(invite, "advanced", "高级用户", invite?.role ?? "normal")}
-          ${renderAdvancedAiGrantFields("invite", invite?.advancedAiDurationMs, invite?.advancedAiExpiresAt)}
-          ${renderInvitationTaxFields(invite)}
-        </div>
-        <div class="top-actions"><button class="btn primary" data-act="submit-invite-edit" data-code="${escapeAttr(invite?.code ?? "")}">保存</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderInvitationGrantFields(
-  invite: InvitationCode | undefined,
-  kind: "admin" | "advanced",
-  label: string,
-  role: UserRole,
-): string {
-  const id = kind === "admin" ? "Admin" : "Advanced";
-  const mode = invitationGrantMode(invite, kind);
-  const duration = kind === "admin" ? invite?.adminDurationMs : invite?.advancedDurationMs;
-  const expiresAt = kind === "admin" ? invite?.adminExpiresAt : invite?.advancedExpiresAt;
-  const { amount, unit } = invitationDurationParts(duration);
-  const enabled = invitationRoleIncludes(role, kind);
-  return `
-    <div id="invite${id}GrantFields" class="invite-grant-fields ${enabled ? "" : "is-hidden"}">
-      <div class="field">
-        <label>${label}期限方式</label>
-        <select id="invite${id}Mode">
-          <option value="permanent" ${mode === "permanent" ? "selected" : ""}>永久</option>
-          <option value="relative" ${mode === "relative" ? "selected" : ""}>注册后相对时间</option>
-          <option value="absolute" ${mode === "absolute" ? "selected" : ""}>绝对截止时间</option>
-        </select>
-      </div>
-      <div id="invite${id}RelativeField" class="field ${mode === "relative" ? "" : "is-hidden"}">
-        <label>${label}相对时长</label>
-        <div class="compound-input">
-          <input id="invite${id}DurationAmount" type="number" min="1" step="1" value="${amount}" />
-          <select id="invite${id}DurationUnit">
-            <option value="day" ${unit === "day" ? "selected" : ""}>日</option>
-            <option value="hour" ${unit === "hour" ? "selected" : ""}>小时</option>
-          </select>
-        </div>
-      </div>
-      <div id="invite${id}AbsoluteField" class="field ${mode === "absolute" ? "" : "is-hidden"}">
-        <label>${label}截止时间</label>
-        <div class="date-input-group"><input id="invite${id}ExpiresAt" type="datetime-local" value="${escapeAttr(toLocalDateTime(expiresAt))}" /><button class="btn" type="button" data-act="clear-date" data-target="invite${id}ExpiresAt">清空</button></div>
-      </div>
-    </div>
-  `;
-}
-
-function renderEditActivationDialog(state: Extract<DialogState, { kind: "edit-activation" }>): string {
-  const activation = state.code ? activationCodes.find((item) => item.code === state.code) : undefined;
-  const policy = activation?.usePolicy ?? "global-total";
-  const rolling = policy === "global-window" || policy === "per-user-window";
-  const neverExpires = !activation?.expiresAt;
-  const titleMode = activation?.titleMode ?? "default";
-  const nicknameColorMode = activation?.nicknameColorMode ?? "default";
-  const customPermissions = Boolean(activation?.permissions);
-  const customModeLimits = Boolean(activation?.customModeLimits);
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel edit-dialog">
-        <div class="modal-head"><h2>${activation ? "编辑激活码" : "新激活码"}</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="setup-grid modal-grid">
-          <div class="field"><label>激活码</label><input id="activationCode" maxlength="32" value="${escapeAttr(activation?.code ?? "")}" ${activation ? "disabled" : ""} /></div>
-          <div class="field"><label>使用策略</label><select id="activationPolicy">${activationPolicyOptions(policy)}</select></div>
-          <div id="activationMaxUsesField" class="field ${policy === "unlimited" ? "is-hidden" : ""}"><label>最多使用次数</label><input id="activationMaxUses" type="number" min="1" step="1" value="${activation?.maxUses ?? 1}" /></div>
-          <div id="activationWindowDaysField" class="field ${rolling ? "" : "is-hidden"}"><label>滚动周期（日）</label><input id="activationWindowDays" type="number" min="1" step="1" value="${activation?.windowMs ? Math.round(activation.windowMs / 86_400_000) : 7}" /></div>
-          <div class="field"><label>有效期限</label><select id="activationExpiryMode"><option value="never" ${neverExpires ? "selected" : ""}>永久有效</option><option value="absolute" ${neverExpires ? "" : "selected"}>指定失效时间</option></select></div>
-          ${dateTimeField("activationExpiresAt", "失效时间", activation?.expiresAt, { wrapperId: "activationExpiresAtField", hidden: neverExpires })}
-          <div class="field"><label>增加积分</label><input id="activationPoints" type="number" step="1" value="${activation?.points ?? 0}" /></div>
-          <div id="activationBalanceGuardField" class="field ${(activation?.points ?? 0) < 0 ? "" : "is-hidden"}"><label>扣分保护</label><select id="activationBalanceGuard"><option value="false" ${activation?.requireNonNegativeBalance ? "" : "selected"}>允许兑换后为负</option><option value="true" ${activation?.requireNonNegativeBalance ? "selected" : ""}>兑换后必须非负</option></select></div>
-          <div class="field"><label>头衔</label><select id="activationTitleMode"><option value="default" ${titleMode === "default" ? "selected" : ""}>默认（不改变）</option><option value="fixed" ${titleMode === "fixed" ? "selected" : ""}>固定</option><option value="user-custom" ${titleMode === "user-custom" ? "selected" : ""}>用户自定义</option></select></div>
-          <div id="activationFixedTitleField" class="field ${titleMode === "fixed" ? "" : "is-hidden"}"><label>固定头衔</label><input id="activationTitle" maxlength="24" value="${escapeAttr(activation?.title ?? "")}" /></div>
-          <div class="field"><label>昵称颜色</label><select id="activationNicknameColorMode"><option value="default" ${nicknameColorMode === "default" ? "selected" : ""}>默认（不改变）</option><option value="fixed" ${nicknameColorMode === "fixed" ? "selected" : ""}>固定</option><option value="user-custom" ${nicknameColorMode === "user-custom" ? "selected" : ""}>用户自定义</option></select></div>
-          <div id="activationFixedNicknameColorField" class="field ${nicknameColorMode === "fixed" ? "" : "is-hidden"}"><label>固定昵称颜色</label><input id="activationNicknameColor" maxlength="7" placeholder="#008F8F" value="${escapeAttr(activation?.nicknameColor ?? "")}" /></div>
-          ${renderActivationGrantFields(activation, "admin", "管理员")}
-          ${renderActivationGrantFields(activation, "advanced", "高级用户")}
-          ${renderAdvancedAiGrantFields("activation", activation?.advancedAiDurationMs, activation?.advancedAiExpiresAt)}
-          ${renderActivationTaxFields(activation)}
-          <div class="field"><label>权限</label><select id="activationPermissionMode"><option value="default" ${customPermissions ? "" : "selected"}>使用身份组默认</option><option value="custom" ${customPermissions ? "selected" : ""}>自定义权限</option></select></div>
-          <div id="activationPermissionFields" class="invite-permission-fields ${customPermissions ? "" : "is-hidden"}">${renderPermissionFields("activation", activation?.permissions, { partial: true })}</div>
-          <div class="field wide"><label>自定义模式额度</label><select id="activationCustomModeLimitMode"><option value="default" ${customModeLimits ? "" : "selected"}>不发放（继续使用全局最高设置）</option><option value="custom" ${customModeLimits ? "selected" : ""}>发放特殊额度</option></select><small>独立于权限，可单独设置有效期。</small></div>
-          <div id="activationCustomModeLimitFields" class="invite-permission-fields ${customModeLimits ? "" : "is-hidden"}">
-            ${renderCustomModeLimitFields("activationCustomMode", activation?.customModeLimits, { partial: true })}
-            ${renderActivationCustomModeLimitDuration(activation)}
-          </div>
-          <div class="field wide"><label>专属房间号赠送</label><select id="activationReservedRoomCodeMode"><option value="none" ${activation?.reservedRoomCodeMode ? "" : "selected"}>不赠送</option><option value="user-input" ${activation?.reservedRoomCodeMode === "user-input" ? "selected" : ""}>由用户输入</option><option value="random" ${activation?.reservedRoomCodeMode === "random" ? "selected" : ""}>随机生成</option></select><small>用户输入时会在兑换确认中要求填写，随机模式由系统分配。</small></div>
-        </div>
-        <div class="top-actions"><button class="btn primary" data-act="submit-activation" data-code="${escapeAttr(activation?.code ?? "")}">保存</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderPointDistributionDialog(state: Extract<DialogState, { kind: "edit-point-distribution" }>): string {
-  const activation = state.code ? activationCodes.find((item) => item.code === state.code) : undefined;
-  const neverExpires = !activation?.expiresAt;
-  const maximumUses = Math.max(1, activationRegisteredUserCount || managedUsers.length);
-  const locked = Boolean(activation?.redemptions.length);
-  const distributionMode = activation?.distributionMode ?? "random";
-  const maxUses = activation?.maxUses ?? 1;
-  const totalPoints = activation?.totalPoints ?? maxUses;
-  const perUserPoints = distributionMode === "equal" ? Math.floor(totalPoints / Math.max(1, maxUses)) : 1;
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel edit-dialog">
-        <div class="modal-head"><h2>${activation ? "编辑激活码红包" : "发送激活码红包"}</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        <p class="dialog-subtitle">玩家总积分数：${managedUsersTotalPoints()}</p>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="setup-grid modal-grid point-distribution-grid">
-          <div class="field"><label>激活码</label><input id="pointDistributionCode" maxlength="32" value="${escapeAttr(activation?.code ?? "")}" ${activation ? "disabled" : ""} /></div>
-          ${locked
-      ? `<div class="field wide"><label>发放规则</label><p class="muted">${distributionMode === "equal" ? "均分" : "瓜分"}；${activation?.maxUses ?? 0} 次；总积分 ${activation?.totalPoints ?? 0}</p></div>`
-      : `
-              <div class="field"><label>发放模式</label><select id="pointDistributionMode"><option value="random" ${distributionMode === "random" ? "selected" : ""}>瓜分</option><option value="equal" ${distributionMode === "equal" ? "selected" : ""}>均分</option></select></div>
-              <div class="field"><label>领取人数</label><input id="pointDistributionMaxUses" type="number" min="1" max="${maximumUses}" step="1" value="${maxUses}" /><small>当前注册用户共 ${maximumUses} 人</small></div>
-              <div id="pointDistributionRandomField" class="field ${distributionMode === "random" ? "" : "is-hidden"}"><label>发放总积分数</label><input id="pointDistributionTotalPoints" type="number" min="1" step="1" value="${totalPoints}" /><small id="pointDistributionAverageHint" class="calculated-hint">人均获得：${formatAverage(totalPoints / Math.max(1, maxUses))}</small></div>
-              <div id="pointDistributionEqualField" class="field ${distributionMode === "equal" ? "" : "is-hidden"}"><label>每个人得到的积分数</label><input id="pointDistributionPerUserPoints" type="number" min="1" step="1" value="${perUserPoints}" /><small id="pointDistributionTotalHint" class="calculated-hint">总发放积分数：${perUserPoints * maxUses}</small></div>
-            `}
-          <div class="field"><label>有效期限</label><select id="pointDistributionExpiryMode"><option value="never" ${neverExpires ? "selected" : ""}>永久有效</option><option value="absolute" ${neverExpires ? "" : "selected"}>指定失效时间</option></select></div>
-          ${dateTimeField("pointDistributionExpiresAt", "失效时间", activation?.expiresAt, { wrapperId: "pointDistributionExpiresAtField", hidden: neverExpires })}
-        </div>
-        <div class="top-actions"><button class="btn primary" data-act="submit-point-distribution" data-code="${escapeAttr(activation?.code ?? "")}">保存</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderBulkGrantPointsDialog(state: Extract<DialogState, { kind: "bulk-grant-points" }>): string {
-  const users = sortedManagedUsersForLeaderboard();
-  const selected = new Set(state.selectedUserIds ?? []);
-  const selectedCount = selected.size;
-  const mode = selectValue("bulkGrantMode") ?? "random";
-  const totalPoints = Number(inputValue("bulkGrantTotalPoints") ?? 0);
-  const perUserPoints = Number(inputValue("bulkGrantPerUserPoints") ?? 0);
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel edit-dialog bulk-grant-dialog">
-        <div class="modal-head"><h2>一键发放积分</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        <p class="dialog-subtitle">玩家总积分数：${managedUsersTotalPoints()}</p>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="bulk-grant-toolbar"><label class="bulk-select-all"><input id="bulkSelectAll" type="checkbox" ${selectedCount === users.length && users.length ? "checked" : ""}/> 全选</label><span class="muted">已选择 ${selectedCount} 人</span></div>
-        <div class="user-table-wrap bulk-user-select-table"><table class="user-table bulk-grant-user-table"><thead><tr><th class="select-col">选择</th><th class="numeric-col">今日对局积分变化</th><th>昵称</th><th>用户名</th><th class="numeric-col">积分</th></tr></thead><tbody>${users.map((user) => `<tr><td class="select-col"><input type="checkbox" data-bulk-user="${escapeAttr(user.id)}" ${selected.has(user.id) ? "checked" : ""}/></td><td class="numeric-col ${pointDeltaClass(user.todayGamePointsDelta ?? 0)}">${formatSignedInteger(user.todayGamePointsDelta ?? 0)}</td><td title="${escapeAttr(user.nickname)}"><strong style="color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong></td><td title="${escapeAttr(user.username)}"><span class="username-text">@${escapeHtml(user.username)}</span></td><td class="numeric-col">${user.points}</td></tr>`).join("")}</tbody></table></div>
-        <div class="bulk-grant-controls">
-          <div class="field"><label>发放模式</label><select id="bulkGrantMode"><option value="random" ${mode === "random" ? "selected" : ""}>瓜分</option><option value="equal" ${mode === "equal" ? "selected" : ""}>均分</option></select></div>
-          <div id="bulkGrantRandomField" class="field ${mode === "random" ? "" : "is-hidden"}"><label>发放总积分数</label><input id="bulkGrantTotalPoints" type="number" step="1" value="${Number.isFinite(totalPoints) && totalPoints ? totalPoints : ""}" /><small id="bulkGrantAverageHint" class="calculated-hint">人均获得：${selectedCount ? formatAverage(totalPoints / selectedCount) : 0}</small></div>
-          <div id="bulkGrantEqualField" class="field ${mode === "equal" ? "" : "is-hidden"}"><label>每个人得到的积分数</label><input id="bulkGrantPerUserPoints" type="number" step="1" value="${Number.isFinite(perUserPoints) && perUserPoints ? perUserPoints : ""}" /><small id="bulkGrantTotalHint" class="calculated-hint">总发放积分数：${selectedCount * (Number.isFinite(perUserPoints) ? perUserPoints : 0)}</small></div>
-          <button class="btn primary bulk-grant-submit" data-act="submit-bulk-grant-points">发放</button>
-        </div>
-      </section>
-    </div>`;
-}
-
-function renderEditAdvancedAiFields(user: PublicUser): string {
-  const mode = user.advancedAiPermanent ? "permanent" : user.advancedAiExpiresAt ? "absolute" : "none";
-  return `
-    <div class="field"><label>高级 AI 权限</label><select id="editAdvancedAiMode" ${user.superAdmin ? "disabled" : ""}>
-      <option value="none" ${mode === "none" ? "selected" : ""}>不授予</option>
-      <option value="absolute" ${mode === "absolute" ? "selected" : ""}>绝对截止日期</option>
-      <option value="permanent" ${mode === "permanent" ? "selected" : ""}>永久授予</option>
-    </select></div>
-    ${dateTimeField("editAdvancedAiExpiresAt", "高级 AI 截止日期", user.advancedAiExpiresAt, { wrapperId: "editAdvancedAiAbsoluteField", hidden: mode !== "absolute" })}
-  `;
-}
-
-function renderEditTaxRateFields(user: PublicUser): string {
-  const mode = user.taxRatePercent === undefined ? "default" : "custom";
-  return `
-    <div class="field"><label>用户最高征税比例</label><select id="editTaxRateMode">
-      <option value="default" ${mode === "default" ? "selected" : ""}>使用全局设置</option>
-      <option value="custom" ${mode === "custom" ? "selected" : ""}>单独设置</option>
-    </select></div>
-    <div id="editTaxRateField" class="field ${mode === "custom" ? "" : "is-hidden"}"><label>最高征税比例（%）</label><input id="editTaxRatePercent" type="number" min="-1" max="100" step="1" value="${user.taxRatePercent ?? 10}" /><small class="calculated-hint">-1 表示不征税；非整数税收向下取整。</small></div>
-  `;
-}
-
-function renderInvitationTaxFields(invite: InvitationCode | undefined): string {
-  const mode = typeof invite?.taxRatePercent === "number" ? "custom" : "default";
-  const percent = typeof invite?.taxRatePercent === "number" ? invite.taxRatePercent : 10;
-  return `
-    <div class="field"><label>用户最高征税比例</label><select id="inviteTaxRateMode">
-      <option value="default" ${mode === "default" ? "selected" : ""}>使用全局设置</option>
-      <option value="custom" ${mode === "custom" ? "selected" : ""}>单独设置</option>
-    </select></div>
-    <div id="inviteTaxRateField" class="field ${mode === "custom" ? "" : "is-hidden"}"><label>最高征税比例（%）</label><input id="inviteTaxRatePercent" type="number" min="-1" max="100" step="1" value="${percent}" /><small class="calculated-hint">-1 表示不征税；选择使用全局设置则注册后沿用全局税收比例。</small></div>
-  `;
-}
-
-function renderActivationTaxFields(activation: ActivationCode | undefined): string {
-  const mode = typeof activation?.taxRatePercent === "number" ? "custom" : "default";
-  const percent = typeof activation?.taxRatePercent === "number" ? activation.taxRatePercent : 10;
-  return `
-    <div class="field"><label>用户最高征税比例</label><select id="activationTaxRateMode">
-      <option value="default" ${mode === "default" ? "selected" : ""}>使用全局设置</option>
-      <option value="custom" ${mode === "custom" ? "selected" : ""}>单独设置</option>
-    </select></div>
-    <div id="activationTaxRateField" class="field ${mode === "custom" ? "" : "is-hidden"}"><label>最高征税比例（%）</label><input id="activationTaxRatePercent" type="number" min="-1" max="100" step="1" value="${percent}" /><small class="calculated-hint">-1 表示不征税；选择使用全局设置则兑换后沿用全局税收比例。</small></div>
-  `;
-}
-
-function renderTaxSettingsDialog(state: Extract<DialogState, { kind: "tax-settings" }>): string {
-  const percent = taxSettings?.taxRatePercent ?? 10;
-  const threshold = taxSettings?.taxWinnerPointsThreshold;
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel edit-dialog">
-        <div class="modal-head"><h2>税收管理</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        <p class="dialog-subtitle">胜利者税收会先按底注公式计算，再用本比例限制为获胜者原本可得积分的对应百分比。</p>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="setup-grid modal-grid">
-          <div class="field"><label>最高征税比例（%）</label><input id="globalTaxRatePercent" type="number" min="-1" max="100" step="1" value="${percent}" /><small class="calculated-hint">范围 -1 到 100；-1 表示不征税。默认按本次需求为 10%。</small></div>
-          <div class="field"><label>仅对税前积分高于此值的赢家征税</label><input id="globalTaxWinnerPointsThreshold" type="number" step="1" value="${threshold ?? ""}" placeholder="留空则对全部用户征税" /><small class="calculated-hint">按获胜者获得结算积分后、扣税前的积分判断；必须严格大于该值才征税。</small></div>
-        </div>
-        <div class="top-actions"><button class="btn primary" data-act="submit-tax-settings">保存税收设置</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderActivationGrantFields(activation: ActivationCode | undefined, kind: "admin" | "advanced", label: string): string {
-  const id = kind === "admin" ? "Admin" : "Advanced";
-  const duration = kind === "admin" ? activation?.adminDurationMs : activation?.advancedDurationMs;
-  const expiresAt = kind === "admin" ? activation?.adminExpiresAt : activation?.advancedExpiresAt;
-  const enabled = duration !== undefined || Boolean(expiresAt);
-  const mode = duration === null ? "permanent" : expiresAt ? "absolute" : "relative";
-  const { amount, unit } = invitationDurationParts(duration);
-  return `
-    <div class="field"><label>${label}身份</label><select id="activation${id}Grant"><option value="default" ${enabled ? "" : "selected"}>默认（不改变）</option><option value="grant" ${enabled ? "selected" : ""}>授予</option></select></div>
-    <div id="activation${id}GrantFields" class="activation-grant-fields ${enabled ? "" : "is-hidden"}">
-      <div class="field"><label>${label}期限方式</label><select id="activation${id}Mode"><option value="relative" ${mode === "relative" ? "selected" : ""}>相对截止时间</option><option value="absolute" ${mode === "absolute" ? "selected" : ""}>绝对截止时间</option><option value="permanent" ${mode === "permanent" ? "selected" : ""}>永久</option></select></div>
-      <div id="activation${id}RelativeField" class="field ${mode === "relative" ? "" : "is-hidden"}"><label>${label}相对时长</label><div class="compound-input"><input id="activation${id}DurationAmount" type="number" min="1" step="1" value="${amount}" /><select id="activation${id}DurationUnit"><option value="day" ${unit === "day" ? "selected" : ""}>日</option><option value="hour" ${unit === "hour" ? "selected" : ""}>小时</option></select></div></div>
-      ${dateTimeField(`activation${id}ExpiresAt`, `${label}截止时间`, expiresAt, { wrapperId: `activation${id}AbsoluteField`, hidden: mode !== "absolute" })}
-    </div>
-  `;
-}
-
-function renderAdvancedAiGrantFields(
-  prefix: "invite" | "activation",
-  duration?: number | null,
-  expiresAt?: string,
-): string {
-  const id = `${prefix}AdvancedAi`;
-  const enabled = duration !== undefined || Boolean(expiresAt);
-  const mode = duration === null ? "permanent" : expiresAt ? "absolute" : "relative";
-  const { amount, unit } = invitationDurationParts(duration);
-  return `
-    <div class="field"><label>高级 AI 权限</label><select id="${id}Grant"><option value="default" ${enabled ? "" : "selected"}>不授予</option><option value="grant" ${enabled ? "selected" : ""}>授予</option></select></div>
-    <div id="${id}GrantFields" class="activation-grant-fields ${enabled ? "" : "is-hidden"}">
-      <div class="field"><label>高级 AI 期限方式</label><select id="${id}Mode"><option value="relative" ${mode === "relative" ? "selected" : ""}>相对截止时间</option><option value="absolute" ${mode === "absolute" ? "selected" : ""}>绝对截止时间</option><option value="permanent" ${mode === "permanent" ? "selected" : ""}>永久</option></select></div>
-      <div id="${id}RelativeField" class="field ${mode === "relative" ? "" : "is-hidden"}"><label>高级 AI 相对时长</label><div class="compound-input"><input id="${id}DurationAmount" type="number" min="1" step="1" value="${amount}" /><select id="${id}DurationUnit"><option value="day" ${unit === "day" ? "selected" : ""}>日</option><option value="hour" ${unit === "hour" ? "selected" : ""}>小时</option></select></div></div>
-      ${dateTimeField(`${id}ExpiresAt`, "高级 AI 截止时间", expiresAt, { wrapperId: `${id}AbsoluteField`, hidden: mode !== "absolute" })}
-    </div>
-  `;
-}
-
-function renderActivationCustomModeLimitDuration(activation?: ActivationCode): string {
-  const duration = activation?.customModeLimitDurationMs;
-  const permanent = duration === null;
-  const { amount, unit } = invitationDurationParts(duration);
-  return `
-    <div class="field"><label>特殊额度期限</label><select id="activationCustomModeLimitDurationMode"><option value="relative" ${permanent ? "" : "selected"}>兑换后相对时长</option><option value="permanent" ${permanent ? "selected" : ""}>永久</option></select></div>
-    <div id="activationCustomModeLimitDurationField" class="field ${permanent ? "is-hidden" : ""}"><label>相对时长</label><div class="compound-input"><input id="activationCustomModeLimitDurationAmount" type="number" min="1" step="1" value="${amount}" /><select id="activationCustomModeLimitDurationUnit"><option value="day" ${unit === "day" ? "selected" : ""}>日</option><option value="hour" ${unit === "hour" ? "selected" : ""}>小时</option></select></div></div>
-  `;
-}
-
-function defaultPermissionRule(): PermissionRule {
-  return {
-    exchangeMin: 0,
-    exchangeMax: 3,
-    canCreateZeroBaseBet: false,
-    maxBaseBet: 100,
-    duelLimit: { period: "hour", count: 1 },
-  };
-}
-
-type CustomLimitKind = "customMaxBaseBet" | "customSettlementCap";
-
-function customLimitModes(kind: CustomLimitKind): Array<{ value: string; label: string }> {
-  return kind === "customMaxBaseBet"
-    ? [
-      { value: "absolute", label: "固定整数" },
-      { value: "classic-multiple", label: "经典最大底注×倍率" },
-      { value: "unlimited", label: "不限" },
-    ]
-    : [
-      { value: "absolute", label: "固定积分" },
-      { value: "base-bet-multiple", label: "底注×倍率" },
-      { value: "unlimited", label: "不限" },
-    ];
-}
-
-function renderCustomLimitFields(prefix: string, kind: CustomLimitKind, label: string, rule: CustomMaxBaseBetRule | CustomSettlementCapRule | undefined, options: { partial?: boolean } = {}): string {
-  const partial = Boolean(options.partial);
-  const isDefault = partial && rule === undefined;
-  const mode = isDefault ? "default" : (rule?.mode ?? "unlimited");
-  const rawValue = rule && "value" in rule ? rule.value : rule && "factor" in rule ? rule.factor : 1;
-  const showValue = mode === "absolute" || mode === "classic-multiple" || mode === "base-bet-multiple";
-  const inputId = `${prefix}${kind === "customMaxBaseBet" ? "CustomMaxBet" : "CustomCap"}`;
-  return `
-    <div class="field"><label>${label}</label><select id="${inputId}Mode">
-      ${partial ? `<option value="default" ${isDefault ? "selected" : ""}>默认</option>` : ""}
-      ${customLimitModes(kind).map((entry) => `<option value="${entry.value}" ${mode === entry.value ? "selected" : ""}>${entry.label}</option>`).join("")}
-    </select></div>
-    <div id="${inputId}ValueField" class="field ${showValue ? "" : "is-hidden"}"><label>数值</label><input id="${inputId}Value" type="number" min="0" step="any" value="${rawValue ?? 1}" /></div>
-  `;
-}
-
-function renderCustomModeLimitFields(prefix: string, limits?: CustomModeLimitGrant, options: { partial?: boolean } = {}): string {
-  return `
-    ${renderCustomLimitFields(prefix, "customMaxBaseBet", "自定义模式最大底注", limits?.maxBaseBet, options)}
-    ${renderCustomLimitFields(prefix, "customSettlementCap", "每名输家扣分上限（按开房者）", limits?.settlementCap, options)}
-    <p class="calculated-hint">开局时冻结开房者的额度；每名输家最多扣除此额度，赢家获得全部实际扣分，积分总量保持不变。</p>
-  `;
-}
-
-function duelLimitForDisplay(rule?: Partial<DuelLimitRule>): DuelLimitRule {
-  const period = rule?.period ?? "hour";
-  if (period === "none") return { period, count: 0 };
-  if (period === "unlimited") return { period, count: null };
-  if (period === "day" || period === "week" || period === "hour") {
-    const count = Number(rule?.count ?? 1);
-    return { period, count: Number.isInteger(count) && count > 0 ? count : 1 };
-  }
-  return { period: "hour", count: 1 };
-}
-
-function duelPeriodLabel(period: DuelLimitPeriod): string {
-  if (period === "hour") return "每小时";
-  if (period === "day") return "每天";
-  if (period === "week") return "每周";
-  if (period === "none") return "不允许决斗";
-  return "不限";
-}
-
-function renderDuelLimitFields(prefix: string, rule?: Partial<DuelLimitRule>, options: { partial?: boolean } = {}): string {
-  const partial = Boolean(options.partial);
-  const normalized = duelLimitForDisplay(rule);
-  const selected = partial && rule === undefined ? "default" : normalized.period;
-  const count = normalized.count ?? 1;
-  const showCount = selected === "hour" || selected === "day" || selected === "week";
-  return `
-    <div class="field"><label>决斗次数</label><select id="${prefix}DuelPolicy">
-      ${partial ? `<option value="default" ${selected === "default" ? "selected" : ""}>默认</option>` : ""}
-      <option value="none" ${selected === "none" ? "selected" : ""}>不允许决斗</option>
-      <option value="hour" ${selected === "hour" ? "selected" : ""}>每小时</option>
-      <option value="day" ${selected === "day" ? "selected" : ""}>每天</option>
-      <option value="week" ${selected === "week" ? "selected" : ""}>每周</option>
-      <option value="unlimited" ${selected === "unlimited" ? "selected" : ""}>不限</option>
-    </select></div>
-    <div id="${prefix}DuelCountField" class="field ${showCount ? "" : "is-hidden"}"><label>周期内可创建</label><div class="compound-input"><input id="${prefix}DuelCount" type="number" min="1" step="1" value="${count}" /><span>次</span></div></div>
-  `;
-}
-
-function renderPermissionFields(prefix: string, permissions?: Partial<PermissionRule>, options: { partial?: boolean } = {}): string {
-  const partial = Boolean(options.partial);
-  const exchangeDefault = partial && permissions?.exchangeMax === undefined;
-  const zeroDefault = partial && permissions?.canCreateZeroBaseBet === undefined;
-  const maxBaseBetDefault = partial && permissions?.maxBaseBet === undefined;
-  return `
-    <div class="field"><label>最大换牌数</label><select id="${prefix}ExchangeMaxMode" class="${partial ? "" : "is-hidden"}"><option value="default" ${exchangeDefault ? "selected" : ""}>默认</option><option value="custom" ${exchangeDefault ? "" : "selected"}>指定</option></select><select id="${prefix}ExchangeMax" class="${partial && exchangeDefault ? "is-hidden" : ""}">${exchangeMaxOptions(permissions?.exchangeMax)}</select></div>
-    <div class="field"><label>允许 0 底注</label><select id="${prefix}ZeroBet">${partial ? `<option value="default" ${zeroDefault ? "selected" : ""}>默认</option>` : ""}<option value="false" ${!zeroDefault && !permissions?.canCreateZeroBaseBet ? "selected" : ""}>否</option><option value="true" ${!zeroDefault && permissions?.canCreateZeroBaseBet ? "selected" : ""}>是</option></select></div>
-    <div class="field"><label>最大底注</label><select id="${prefix}MaxBaseBetMode" class="${partial ? "" : "is-hidden"}"><option value="default" ${maxBaseBetDefault ? "selected" : ""}>默认</option><option value="custom" ${maxBaseBetDefault ? "" : "selected"}>指定</option></select><input id="${prefix}MaxBaseBet" class="${partial && maxBaseBetDefault ? "is-hidden" : ""}" type="number" min="0" step="1" placeholder="不限" value="${permissions?.maxBaseBet ?? ""}" /></div>
-    ${renderDuelLimitFields(prefix, permissions?.duelLimit, { partial })}
-  `;
-}
-
-function dateTimeField(
-  inputId: string,
-  label: string,
-  value?: string,
-  options: { wrapperId?: string; wrapperClass?: string; hidden?: boolean } = {},
-): string {
-  return `
-    <div ${options.wrapperId ? `id="${options.wrapperId}"` : ""} class="field ${options.wrapperClass ?? ""} ${options.hidden ? "is-hidden" : ""}">
-      <label>${label}</label>
-      <div class="date-input-group">
-        <input id="${inputId}" type="datetime-local" value="${escapeAttr(toLocalDateTime(value))}" />
-        <button class="btn" type="button" data-act="clear-date" data-target="${inputId}">清空</button>
-      </div>
-    </div>
-  `;
-}
-
-function renderRedeemActivationDialog(state: Extract<DialogState, { kind: "redeem-activation" }>): string {
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel">
-        <div class="modal-head"><h2>兑换激活码</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="field"><label>激活码</label><input id="redeemActivationCode" maxlength="32" /></div>
-        <div class="top-actions"><button class="btn primary" data-act="submit-activation-redeem">兑换</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderRedeemActivationCustomDialog(
-  state: Extract<DialogState, { kind: "redeem-activation-custom" }>,
-): string {
-  const customTitle = state.titleMode === "user-custom";
-  const customNicknameColor = state.nicknameColorMode === "user-custom";
-  const customReservedRoomCode = state.reservedRoomCodeMode === "user-input";
-  const customItems = [
-    customTitle ? "头衔" : "",
-    customNicknameColor ? "昵称颜色" : "",
-    customReservedRoomCode ? "专属房间号" : "",
-  ].filter(Boolean);
-  const reservedRoomCodeOnly = customReservedRoomCode && customItems.length === 1;
-  const dialogTitle = reservedRoomCodeOnly ? "领取专属房间号" : "填写激活码自定义内容";
-  const description = reservedRoomCodeOnly
-    ? "该激活码会为你的账号添加一个专属房间号，请输入要绑定的号码。取消将不会兑换激活码。"
-    : `该激活码需要你填写：${customItems.join("、")}。取消将不会兑换激活码。`;
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel">
-        <div class="modal-head"><h2>${dialogTitle}</h2><button class="btn ghost" data-act="dialog-close">取消</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <p class="muted">${description}</p>
-        ${customTitle ? `<div class="field"><label>头衔</label><input id="redeemActivationTitle" maxlength="24" /></div>` : ""}
-        ${customNicknameColor ? `<div class="field"><label>昵称颜色</label><input id="redeemActivationNicknameColor" maxlength="7" placeholder="#008F8F" /></div>` : ""}
-        ${customReservedRoomCode ? `<div class="field"><label>专属房间号</label><input id="redeemActivationReservedRoomCode" inputmode="numeric" maxlength="6" placeholder="仅数字，最多 6 位；可保留前导 0" /><small>该号码将归属于你的账号。</small></div>` : ""}
-        <div class="top-actions">
-          <button class="btn" data-act="dialog-close">取消</button>
-          <button class="btn primary" data-act="confirm-activation-custom">确认并兑换</button>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
-function renderDeleteCodeDialog(
-  state: Extract<DialogState, { kind: "delete-invite" | "delete-activation" }>,
-  label: string,
-): string {
-  const action = state.kind === "delete-invite" ? "confirm-delete-invite" : "confirm-delete-activation";
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel">
-        <div class="modal-head"><h2>删除${label}</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <p class="muted">确认删除 ${escapeHtml(state.code)}。已完成的注册或兑换记录不会回退。</p>
-        <div class="top-actions"><button class="btn danger" data-act="${action}" data-code="${escapeAttr(state.code)}">确认删除</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderPermissionsDialog(state: Extract<DialogState, { kind: "permissions" }>): string {
-  const rule = permissionsSnapshot?.rolePermissions.normal ?? defaultPermissionRule();
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel">
-        <div class="modal-head"><h2>权限设置</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="setup-grid modal-grid">
-          <div class="field"><label>身份组</label><select id="permRole">${roleOptions("normal", true)}</select></div>
-          ${renderPermissionFields("perm", rule)}
-        </div>
-        <div class="top-actions"><button class="btn primary" data-act="submit-permissions">保存权限</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderCustomPresetsDialog(state: Extract<DialogState, { kind: "custom-presets" }>): string {
-  const presets = customPresetsSnapshot ?? [];
-  const form = state.form;
-  const limits = customModeLimitsSnapshot ?? defaultCustomModeLimits();
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel rules-editor-dialog">
-        <div class="modal-head"><h2>自定义模式设置</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        ${state.previewResult ? `<p class="muted">${escapeHtml(state.previewResult)}</p>` : ""}
-        <section class="panel-section">
-          <h3>全局最高设置</h3>
-          <p class="muted">所有用户默认使用这里的最大底注和每名输家扣分上限；开房时采用开房者额度。用户特殊情况可在用户、邀请码或激活码中单独发放。</p>
-          <div class="setup-grid modal-grid">${renderCustomModeLimitFields("globalCustomMode", limits)}</div>
-          <div class="top-actions global-settings-save"><button class="btn primary" data-act="save-custom-mode-limits">保存全局设置</button></div>
-        </section>
-        <section class="panel-section">
-          <h3>规则预设</h3>
-        ${form
-      ? `<div class="setup-grid modal-grid">
-              <div class="field wide"><label>预设名称</label><input id="presetDisplayName" maxlength="40" value="${escapeAttr(form.displayName)}" /></div>
-              <div class="field wide"><label>规则文档（JSON，可引用其他预设的 preset 字段）</label><textarea id="presetSource" rows="14" spellcheck="false">${escapeHtml(form.source)}</textarea></div>
-            </div>
-            <div class="top-actions preset-form-actions">
-              <button class="btn" data-act="preset-preview">预览校验</button>
-              <button class="btn" data-act="preset-cancel">取消</button>
-              <button class="btn primary" data-act="preset-save">${form.id ? "保存修改" : "新增预设"}</button>
-            </div>`
-      : `<div class="preset-table-wrap"><table class="table preset-table"><thead><tr><th>名称</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody>
-              ${presets.length === 0 ? `<tr><td colspan="4" class="muted">暂无预设</td></tr>` : presets.map((preset) => `<tr>
-                <td data-label="名称">${escapeHtml(preset.displayName)}</td>
-                <td data-label="状态">${preset.enabled ? "启用" : "停用"}</td>
-                <td data-label="更新时间">${escapeHtml(formatDate(preset.updatedAt))}</td>
-                <td class="preset-actions" data-label="操作">
-                  <button class="btn ghost" data-act="preset-edit" data-id="${escapeAttr(preset.id)}">编辑</button>
-                  <button class="btn ghost" data-act="preset-toggle" data-id="${escapeAttr(preset.id)}">${preset.enabled ? "停用" : "启用"}</button>
-                  <button class="btn ghost" data-act="preset-duplicate" data-id="${escapeAttr(preset.id)}">复制</button>
-                  <button class="btn ghost danger" data-act="preset-delete" data-id="${escapeAttr(preset.id)}">删除</button>
-                </td>
-              </tr>`).join("")}
-            </tbody></table></div>
-            <p class="muted">房间创建时会冻结规则快照；此后修改预设不影响已创建的房间。停用后新房间不能再选用。</p>
-            <div class="top-actions"><button class="btn primary" data-act="preset-new">新增预设</button></div>`
-    }
-        </section>
-      </section>
-    </div>
-  `;
-}
-
-function renderRequestDialog(state: Extract<DialogState, { kind: "request" }>): string {
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel">
-        <div class="modal-head"><h2>工单/申请</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="setup-grid modal-grid">
-          <div class="field"><label>类型</label><select id="requestKind"><option value="ticket">工单</option><option value="unban">解封申请</option><option value="nickname">昵称修改</option></select></div>
-          <div class="field"><label>仅超级管理员</label><select id="requestPrivate"><option value="false">否</option><option value="true">是</option></select></div>
-          <div class="field wide is-hidden" id="requestNicknameField"><label>新昵称</label><input id="requestNickname" maxlength="24" /></div>
-          <div class="field wide" id="requestTextField"><label>内容</label><textarea id="requestText" rows="5"></textarea></div>
-        </div>
-        <div class="top-actions"><button class="btn primary" data-act="submit-request">提交</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderReviewTicketDialog(state: Extract<DialogState, { kind: "review-ticket" }>): string {
-  const request = requests.find((item) => item.id === state.requestId);
-  if (!request) return "";
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel">
-        <div class="modal-head"><h2>批复工单</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <p class="muted">${escapeHtml(request.requestedNickname ?? request.text)}</p>
-        <div class="field"><label>处理结果</label><select id="ticketStatus">${request.kind === "nickname"
-      ? `<option value="approved">通过昵称修改</option>`
-      : request.kind === "unban"
-        ? `<option value="approved">解除禁用</option>`
-        : ""
-    }<option value="replied">回复</option><option value="ignored">忽略</option></select></div>
-        <div class="field"><label>回复内容</label><textarea id="ticketReply" rows="5"></textarea></div>
-        <div class="top-actions"><button class="btn primary" data-act="submit-ticket-review" data-request-id="${escapeAttr(request.id)}">提交批复</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function renderKickPlayerDialog(state: Extract<DialogState, { kind: "kick-player" }>): string {
-  const target = room?.players.find((player) => player.id === state.playerId);
-  if (!target) return "";
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel kick-dialog">
-        <div class="modal-head"><h2>移出房间</h2><button class="btn ghost" data-act="dialog-close">取消</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="kick-target">
-          <span class="kick-target-mark">${target.bot ? "AI" : "员"}</span>
-          <div><strong>${escapeHtml(target.nickname)}</strong><small>${target.bot ? "机器人" : "已加入成员"}</small></div>
-        </div>
-        <p class="muted">确认后该成员会立即返回主界面并释放席位。游戏进行过程中不能移出任何成员或机器人。</p>
-        <div class="top-actions">
-          <button class="btn" data-act="dialog-close">取消</button>
-          <button class="btn danger" data-act="confirm-kick-player" data-player-id="${escapeAttr(target.id)}">确认移出</button>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
-function renderLeaveRoomDialog(state: Extract<DialogState, { kind: "leave-room" }>): string {
-  const target = state.local ? game?.players[0] : room?.players.find((player) => player.id === selfId);
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel kick-dialog">
-        <div class="modal-head"><h2>退出房间</h2><button class="btn ghost" data-act="dialog-close">取消</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="kick-target">
-          <span class="kick-target-mark">退</span>
-          <div><strong>${escapeHtml(target?.nickname ?? "当前玩家")}</strong><small>${state.local ? "本地游戏" : "你的房间席位"}</small></div>
-        </div>
-        <p class="muted">${state.local ? "退出本地游戏将刷新页面并返回主界面。" : "退出后会立即返回主界面，并由 AI 接替你当前的房间席位。"}</p>
-        <div class="top-actions">
-          <button class="btn" data-act="dialog-close">取消</button>
-          <button class="btn danger" data-act="confirm-leave-room" data-local="${state.local ? "true" : "false"}">确认退出</button>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
-function renderEditRoomDialog(state: Extract<DialogState, { kind: "edit-room" }>): string {
-  if (!room) return "";
-  const currentMembers = room.players.length;
-  const minimum = Math.max(2, currentMembers);
-  const customMode = room.rulesetMode === "custom";
-  const gameActive = room.status === "playing" || room.status === "opening-exchange";
-  const minimumBaseBet = currentUser?.permissions.canCreateZeroBaseBet ? 0 : 1;
-  const maximumBaseBet = customMode ? effectiveCustomMaxBaseBet(currentUser) : effectiveMaxBaseBet(currentUser);
-  const betHint = editRoomBetHintText(room.capacity, room.initialHandSize ?? undefined);
-  const roomRules = customMode && room.customRulesHash ? customRulesCache.get(room.customRulesHash) : undefined;
-  const hasPlayerCountDeckRules = hasPlayerCountDeckOverrides(roomRules);
-  const dealRequired = roomRules ? requiredPlayersFromDeal(roomRules, room.capacity) : null;
-  const activeRoomDeal = roomRules ? customDeckForPlayerCount(roomRules, room.capacity).deal : undefined;
-  const customRoomHandEditable = Boolean(roomRules) && !customDealHasAnyFill(activeRoomDeal);
-  const customRoomHandMinimum = customDealMinimumGlobalFill(activeRoomDeal);
-  const capacityLocked = !hasPlayerCountDeckRules && dealRequired !== null && dealRequired >= minimum;
-  const customRuleLabel = (room.customPresetId
-    ? enabledCustomPresets.find((preset) => preset.id === room!.customPresetId)?.displayName
-    : undefined) ?? roomRules?.displayName ?? roomRules?.name ?? "当前房间规则";
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel room-edit-dialog">
-        <div class="modal-head"><div><span class="dialog-kicker">房主设置</span><h2>编辑房间 ${escapeHtml(room.code)}</h2></div><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="room-edit-summary">
-          <div><span>当前成员</span><strong>${currentMembers}</strong></div>
-          <div><span>当前容量</span><strong>${room.capacity}</strong></div>
-          <div><span>当前底注</span><strong>${room.baseBet ?? 5}</strong></div>
-          <div><span>全局补足</span><strong>${customMode && !customRoomHandEditable ? "由席位规则决定" : room.initialHandSize ?? "规则默认"}</strong></div>
-          <div><span>出牌时间</span><strong>${room.turnTimeLimitSec ?? "默认"}</strong></div>
-          <div><span>换牌时间</span><strong>${room.openingExchangeSec ?? "默认"}</strong></div>
-        </div>
-        <div class="setup-grid room-edit-fields">
-          <div class="field"><label>${customMode ? "总玩家数" : "总玩家数（含 AI）"}</label><input id="editRoomCapacity" type="number" min="${minimum}" max="10" step="1" value="${capacityLocked ? dealRequired : room.capacity}" ${capacityLocked ? "disabled" : ""} /><small>${capacityLocked ? `规则按 ${dealRequired} 个座位规定了初始发牌，人数固定为 ${dealRequired} 人` : hasPlayerCountDeckRules ? "可设置范围内的不同人数会使用 JSON 中对应的牌堆与初始发牌设置。" : `可设置范围：${minimum}-10${customMode ? "；同时必须在自定义规则允许的人数范围内" : ""}`}</small></div>
-          <div class="field"><label>底注</label><input id="editRoomBaseBet" type="number" min="${minimumBaseBet}" ${maximumBaseBet === null ? "" : `max="${maximumBaseBet}"`} step="1" value="${room.baseBet ?? 5}" /><small>允许范围：${minimumBaseBet}-${maximumBaseBet ?? "不限"}${customMode ? "" : "；总发牌数达到 101 张时上限会降低"}；修改将在下一局开始时生效</small></div>
-          ${customMode
-      ? customRoomHandEditable && roomRules
-        ? `<div class="field"><label>全局补足手牌数</label><input id="editRoomInitialHandSize" type="number" inputmode="numeric" min="${customRoomHandMinimum}" max="${customInitialHandSizeMax(roomRules, room.capacity)}" step="1" placeholder="规则默认" value="${room.initialHandSize ?? ""}" /><small id="editRoomInitialHandSizeHint">规则未设置席位补足数，可设 ${customRoomHandMinimum}-${customInitialHandSizeMax(roomRules, room.capacity)}；该值将用于所有玩家；修改将在下一局生效</small></div>`
-        : `<div class="field"><label>全局补足手牌数</label><input type="text" value="${roomRules ? "由 JSON 规则的席位补足数决定" : "正在加载规则快照"}" disabled /></div>`
-      : `<div class="field"><label>初始手牌数量</label><input id="editRoomInitialHandSize" type="number" inputmode="numeric" min="2" max="${maxInitialHandSize(room.capacity)}" step="1" placeholder="默认" value="${room.initialHandSize ?? ""}" /><small id="editRoomInitialHandSizeHint">留空使用规则默认；按总玩家数可设 2-${maxInitialHandSize(room.capacity)}；修改将在下一局开始时生效</small></div>`
-    }
-          <div class="field"><label>出牌时间（秒）</label><input id="editRoomTurnTimeLimit" type="number" inputmode="numeric" min="${MIN_ROOM_TIME_LIMIT_SEC}" max="${MAX_ROOM_TIME_LIMIT_SEC}" step="1" placeholder="默认 ${DEFAULT_TURN_TIME_LIMIT_SEC}" value="${room.turnTimeLimitSec ?? ""}" /><small>留空使用默认 ${DEFAULT_TURN_TIME_LIMIT_SEC} 秒；可设 ${MIN_ROOM_TIME_LIMIT_SEC}-${MAX_ROOM_TIME_LIMIT_SEC}；修改将在下一局开始时生效</small></div>
-          <div class="field"><label>换牌时间（秒）</label><input id="editRoomOpeningExchangeTime" type="number" inputmode="numeric" min="${MIN_ROOM_TIME_LIMIT_SEC}" max="${MAX_ROOM_TIME_LIMIT_SEC}" step="1" placeholder="默认 ${DEFAULT_OPENING_EXCHANGE_SEC}" value="${room.openingExchangeSec ?? ""}" /><small>留空使用默认 ${DEFAULT_OPENING_EXCHANGE_SEC} 秒；可设 ${MIN_ROOM_TIME_LIMIT_SEC}-${MAX_ROOM_TIME_LIMIT_SEC}；修改将在下一局开始时生效</small></div>
-          ${customMode
-      ? `<div class="field wide"><label>自定义规则</label><div class="rules-picker"><span>${escapeHtml(customRuleLabel)}</span><button class="btn" type="button" data-act="edit-room-rules" ${gameActive ? "disabled" : ""}>编辑自定义规则</button></div><small>${gameActive ? "对局进行中不能修改规则；当前局规则设置不变" : "保存后由服务器重新解析校验，所有人需重新确认"}</small></div>`
-      : ""
-    }
-        </div>
-        ${customMode ? "" : `<p id="editRoomBetHint" class="${betHint.className}">${escapeHtml(betHint.text)}</p>`}
-        <p class="room-edit-hint">保存后，当前房间内的所有真人玩家都会收到设置变更通知。</p>
-        <div class="top-actions"><button class="btn" data-act="dialog-close">取消</button><button class="btn primary" data-act="submit-room-edit">保存设置</button></div>
-      </section>
-    </div>
-  `;
-}
-
-function setupRangeText(value: unknown): string {
-  if (Array.isArray(value) && value.length === 2) return `${value[0]}-${value[1]}`;
-  if (typeof value === "number") return String(value);
-  return "默认";
-}
-
-function comparableCustomCardDefinition(def: CustomCardDef): CustomCardDef {
-  return materializeCustomCardFollowRules(def);
-}
-
-function renderRulesSummary(rules: ResolvedCustomRules, selectedCardId?: string, playerCount?: number): string {
-  const roomDeck = playerCount === undefined ? rules.deck : customDeckForPlayerCount(rules, playerCount);
-  const roomInitialHand = playerCount === undefined ? rules.setup.initialHand : customInitialHandForPlayerCount(rules, playerCount);
-  const total = Object.values(roomDeck.cards).reduce((sum, count) => sum + count, 0);
-  const orderCompare = displayOrderComparator(rules);
-  const rows = Object.entries(roomDeck.cards)
-    .sort(([a], [b]) => orderCompare(a, b))
-    .map(([id, count]) => {
-      const def = rules.cards[id];
-      return `<tr><td>${escapeHtml(id)}</td><td>${escapeHtml(def?.displayName ?? "未命名")}</td><td>${count}</td></tr>`;
-    })
-    .join("");
-  const baseCards = PLATFORM_PRESET.cards as Record<string, CustomCardDef>;
-  const customOnlyCardIds = new Set(["Hat", "FlameTest", "Criticism"]);
-  const changed: Array<{ id: string; def: CustomCardDef; change: "added" | "modified" | "custom-only" }> = [];
-  for (const id of Object.keys(rules.cards).sort(orderCompare)) {
-    const def = rules.cards[id];
-    const baseline = baseCards[id];
-    if (!baseline) changed.push({ id, def, change: "added" });
-    else if (stableStringify(comparableCustomCardDefinition(def)) !== stableStringify(comparableCustomCardDefinition(baseline))) changed.push({ id, def, change: "modified" });
-    else if (customOnlyCardIds.has(id)) changed.push({ id, def, change: "custom-only" });
-  }
-  const selected = selectedCardId && changed.some((entry) => entry.id === selectedCardId) ? selectedCardId : undefined;
-  const changedList = changed
-    .map((entry) => `<button class="rules-card-item ${entry.id === selected ? "selected" : ""}" style="--card-list-color:${escapeAttr(defaultTopColor(entry.def))}" data-act="view-rules-card-select" data-card-id="${escapeAttr(entry.id)}"><span>${escapeHtml(entry.def.displayName)}</span><small>${escapeHtml(customCardCategoryLabel(entry.def))} · ${entry.change === "added" ? "新增" : entry.change === "modified" ? "修改" : "非经典"}</small></button>`)
-    .join("");
-  const selectedEntry = selected ? changed.find((entry) => entry.id === selected)! : undefined;
-  const changedDetail = selectedEntry
-    ? `
-      <div class="setup-grid modal-grid">
-        <div class="field"><label>卡牌 ID</label><input value="${escapeAttr(selectedEntry.id)}" disabled /></div>
-        <div class="field"><label>显示名称</label><input value="${escapeAttr(selectedEntry.def.displayName)}" disabled /></div>
-        <div class="field"><label>类型</label><input value="${escapeAttr(customCardCategoryLabel(selectedEntry.def))}" disabled /></div>
-        <div class="field"><label>顶部色条</label><input type="color" value="${escapeAttr(selectedEntry.def.topColor ?? defaultTopColor(selectedEntry.def))}" disabled /></div>
-        <div class="field wide"><label>卡牌说明</label><textarea rows="3" disabled>${escapeHtml(selectedEntry.def.description ?? "暂无说明")}</textarea></div>
-      </div>
-      <p class="muted">${selectedEntry.change === "added" ? "新增自定义卡牌" : selectedEntry.change === "modified" ? "修改过的卡牌" : "非经典模式卡牌"}，行为定义如下（只读）。</p>
-      <textarea class="rules-json-input" rows="12" readonly>${escapeHtml(JSON.stringify(selectedEntry.def, null, 2))}</textarea>
-    `
-    : `<p class="muted rules-card-selection-hint"><span class="desktop-card-selection-hint">从左侧选择一张卡牌查看具体内容。</span><span class="mobile-card-selection-hint">从上方选择一张卡牌查看具体内容。</span></p>`;
-  const changedSection = changed.length
-    ? `
-      <section class="rules-summary-section rules-summary-changed">
-        <div class="section-title"><span>变更卡牌</span><span>规则变更 ${changed.filter((entry) => entry.change !== "custom-only").length} · 非经典 ${changed.filter((entry) => entry.change === "custom-only").length}</span></div>
-        <div class="rules-cards-layout readonly">
-          <div class="rules-card-list">${changedList}</div>
-          <div class="rules-card-detail">${changedDetail}</div>
-        </div>
-      </section>
-    `
-    : "";
-  const dealSection = roomDeck.deal?.length
-    ? `
-      <section class="rules-summary-section rules-summary-deal">
-        <div class="section-title"><span>初始发牌规则</span><span>${roomDeck.deal.length} 个席位</span></div>
-        <pre class="rules-json">${escapeHtml(JSON.stringify(roomDeck.deal, null, 2))}</pre>
-      </section>
-    `
-    : "";
-  return `
-    <div class="room-edit-summary">
-      <div><span>玩家人数</span><strong>${setupRangeText(rules.setup.players)}</strong></div>
-      <div><span>底注</span><strong>${setupRangeText(rules.setup.baseBet)}</strong></div>
-      <div><span>全局补足</span><strong>${setupRangeText(roomInitialHand)}</strong></div>
-      <div><span>牌堆总数</span><strong>${total}</strong></div>
-      <div><span>卡牌定义</span><strong>${Object.keys(rules.cards).length}</strong></div>
-      <div><span>王炸</span><strong>${rules.setup.allowWangZha === false ? "禁止" : "允许"}</strong></div>
-    </div>
-    ${rules.description ? `<p class="muted">${escapeHtml(rules.description)}</p>` : ""}
-    <div class="section-title rules-summary-deck-head"><span>牌堆</span><span>${Object.keys(roomDeck.cards).length} 种 · ${total} 张</span></div>
-    <div class="rules-table-wrap readonly-rules-table-wrap"><table class="data-table rules-readonly-deck-table"><colgroup><col /><col /><col /></colgroup><thead><tr><th>牌名</th><th>显示名</th><th>张数</th></tr></thead><tbody>${rows || `<tr><td colspan="3" class="muted">牌堆为空</td></tr>`}</tbody></table></div>
-    ${dealSection}
-    ${changedSection}
-  `;
-}
-
-function renderViewRoomRulesDialog(state: Extract<DialogState, { kind: "view-room-rules" }>): string {
-  const rules = currentViewableRules();
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel room-edit-dialog rules-view-dialog">
-        <div class="modal-head"><div><span class="dialog-kicker">自定义模式</span><h2>房间规则设置</h2></div><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${rules
-      ? renderRulesSummary(rules, state.selectedCardId, room?.capacity ?? game?.players.length)
-      : `<p class="muted">规则加载中…</p>`
-    }
-        ${rules ? `<div class="top-actions rules-view-actions"><button class="btn" data-act="export-rules-full">导出完整规则</button></div>` : ""}
-      </section>
-    </div>
-  `;
-}
-
-const RULES_EDITOR_TABS: Array<[RulesEditorTab, string]> = [
-  ["cards", "卡牌库"],
-  ["deck", "牌堆"],
-  ["deal", "初始发牌"],
-  ["display", "显示"],
-  ["basic", "基础设置"],
-  ["json", "高级 JSON"],
-];
-
-const ADVANCED_PLAYER_DECK_EDITOR_NOTICE = "已在json中进行高级设定，暂不支持可视化编辑";
-
-/** `deck.byPlayers` may repeat the common deck/deal for convenience. */
-function playerOverrideResultDiffers(
-  draft: RulesDraft,
-  commonValue: unknown,
-  valueForPlayers: (players: number) => unknown,
-): boolean {
-  const overrides = draft.deck.byPlayers;
-  if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) return false;
-
-  const signatures = new Set<string>([stableStringify(commonValue)]);
-  const [minimum, maximum] = setupPlayersRange(draft.setup.players as number | [number, number] | undefined);
-  for (let players = minimum; players <= maximum; players++) {
-    signatures.add(stableStringify(valueForPlayers(players)));
-  }
-  return signatures.size > 1;
-}
-
-function deckOverrideForPlayers(draft: RulesDraft, players: number): PlayerDeckOverride | undefined {
-  const override = draft.deck.byPlayers?.[String(players)];
-  return override && typeof override === "object" && !Array.isArray(override) ? override : undefined;
-}
-
-function hasPlayerSpecificDeck(draft: RulesDraft): boolean {
-  return playerOverrideResultDiffers(draft, draft.deck.cards, (players) => deckOverrideForPlayers(draft, players)?.cards ?? draft.deck.cards);
-}
-
-function hasPlayerSpecificInitialHand(draft: RulesDraft): boolean {
-  const initialHandByPlayers = draft.setup.initialHandByPlayers;
-  const hasInitialHandOverrides = Boolean(initialHandByPlayers && typeof initialHandByPlayers === "object" && !Array.isArray(initialHandByPlayers));
-  const [minimum, maximum] = setupPlayersRange(draft.setup.players as number | [number, number] | undefined);
-  if (!hasInitialHandOverrides) return false;
-  const signatures = new Set<string>([stableStringify(draft.setup.initialHand ?? null)]);
-  for (let players = minimum; players <= maximum; players++) {
-    signatures.add(stableStringify((initialHandByPlayers as Record<string, unknown>)[String(players)] ?? draft.setup.initialHand ?? null));
-  }
-  return signatures.size > 1;
-}
-
-function hasPlayerSpecificDealOrInitialHand(draft: RulesDraft): boolean {
-  return (!customUniformDealTemplate(draft) && playerOverrideResultDiffers(draft, draft.deck.deal ?? null, (players) => deckOverrideForPlayers(draft, players)?.deal ?? draft.deck.deal ?? null))
-    || hasPlayerSpecificInitialHand(draft);
-}
-
-function setUniformDealTemplate(draft: RulesDraft, template: CustomDealSeatRule): void {
-  const [minimum, maximum] = setupPlayersRange(draft.setup.players as number | [number, number] | undefined);
-  delete draft.deck.deal;
-  draft.deck.byPlayers ??= {};
-  for (const key of Object.keys(draft.deck.byPlayers)) {
-    const players = Number(key);
-    const override = draft.deck.byPlayers[key];
-    if (players >= minimum && players <= maximum) continue;
-    if (override.cards) delete override.deal;
-    else delete draft.deck.byPlayers[key];
-  }
-  for (let players = minimum; players <= maximum; players++) {
-    const key = String(players);
-    const override = draft.deck.byPlayers[key] ?? {};
-    override.deal = Array.from({ length: players }, (_, seat) => ({
-      seat,
-      ...(template.fixed && Object.keys(template.fixed).length ? { fixed: { ...template.fixed } } : {}),
-      ...(template.fill !== undefined ? { fill: template.fill } : {}),
-    }));
-    draft.deck.byPlayers[key] = override;
-  }
-}
-
-function stopUsingUniformDeal(draft: RulesDraft): void {
-  const template = customUniformDealTemplate(draft) ?? {};
-  const [minimum] = setupPlayersRange(draft.setup.players as number | [number, number] | undefined);
-  for (const [key, override] of Object.entries(draft.deck.byPlayers ?? {})) {
-    delete override.deal;
-    if (!override.cards) delete draft.deck.byPlayers?.[key];
-  }
-  if (draft.deck.byPlayers && Object.keys(draft.deck.byPlayers).length === 0) delete draft.deck.byPlayers;
-  draft.deck.deal = Array.from({ length: minimum }, (_, seat) => ({
-    seat,
-    ...(template.fixed && Object.keys(template.fixed).length ? { fixed: { ...template.fixed } } : {}),
-    ...(template.fill !== undefined ? { fill: template.fill } : {}),
-  }));
-}
-
-function updateVisualDealRule(draft: RulesDraft, seat: number, update: (rule: CustomDealSeatRule) => void): void {
-  const uniform = customUniformDealTemplate(draft);
-  if (uniform) {
-    update(uniform);
-    setUniformDealTemplate(draft, uniform);
-    return;
-  }
-  const rule = draft.deck.deal?.[seat];
-  if (rule) update(rule);
-}
-
-function visualDeckEditorLocked(state: Extract<DialogState, { kind: "rules-editor" }>, tab: "deck" | "deal"): boolean {
-  return tab === "deck" ? hasPlayerSpecificDeck(state.draft) : hasPlayerSpecificDealOrInitialHand(state.draft);
-}
-
-function draftHasWangZhaDeckPair(draft: RulesDraft): boolean {
-  const commonCards = draft.deck.cards;
-  const effectiveDecks = [
-    commonCards,
-    ...Object.values(draft.deck.byPlayers ?? {}).map((override) => override?.cards ?? commonCards),
-  ];
-  return effectiveDecks.some((cards) => (cards.Acid ?? 0) > 0 && (cards.Alkali ?? 0) > 0);
-}
-
-function renderRulesEditorDialog(state: Extract<DialogState, { kind: "rules-editor" }>): string {
-  const { draft, tab } = state;
-  const deckEditorLocked = visualDeckEditorLocked(state, "deck");
-  const dealEditorLocked = visualDeckEditorLocked(state, "deal");
-  const initialHandEditorLocked = hasPlayerSpecificInitialHand(draft);
-  const playerBoundsEditorLocked = deckEditorLocked || dealEditorLocked;
-  const players = setupPlayersRange(draft.setup.players as number | [number, number] | undefined);
-  const deckTotal = Object.values(draft.deck.cards).reduce((sum, count) => sum + count, 0);
-  const orderCompare = draftOrderCompare(draft);
-  let body = "";
-  if (tab === "basic") {
-    const allowWangZha = draft.setup.allowWangZha !== false;
-    const showAllowWangZha = draftHasWangZhaDeckPair(draft);
-    body = `
-      <div class="setup-grid modal-grid">
-        <div class="field"><label>规则名称</label><input id="reName" maxlength="48" value="${escapeAttr(draft.displayName ?? draft.name)}" /></div>
-        <div class="field"><label>玩家人数下限</label><input id="rePlayersMin" type="number" min="2" max="10" step="1" value="${players[0]}" ${playerBoundsEditorLocked ? "disabled" : ""} /></div>
-        <div class="field"><label>玩家人数上限</label><input id="rePlayersMax" type="number" min="2" max="10" step="1" value="${players[1]}" ${playerBoundsEditorLocked ? "disabled" : ""} /></div>
-        <div class="field"><label>默认底注</label><input id="reBaseBet" type="number" min="0" step="1" placeholder="默认" value="${typeof draft.setup.baseBet === "number" ? draft.setup.baseBet : ""}" /><small>留空表示由建房时选择；非负整数，不设上限</small></div>
-      </div>
-      ${showAllowWangZha ? `<div class="setup-grid modal-grid rules-display-settings rules-basic-options">
-        <div class="field"><label class="checkbox-label rules-display-toggle rules-wangzha-toggle"><input id="reAllowWangZha" type="checkbox" ${allowWangZha ? "checked" : ""} /><span>允许王炸</span></label><small>取消勾选后，强酸与强碱不能组合为王炸打出或用于抵挡加牌；两张牌各自原有的功能不受影响</small></div>
-      </div>` : ""}
-      ${playerBoundsEditorLocked ? `<div class="advanced-json-notice" role="status">${ADVANCED_PLAYER_DECK_EDITOR_NOTICE}</div>` : ""}
-    `;
-  } else if (tab === "deck") {
-    if (deckEditorLocked) {
-      body = `<div class="advanced-json-notice" role="status">${ADVANCED_PLAYER_DECK_EDITOR_NOTICE}</div>`;
-    } else {
-      const rows = Object.entries(draft.deck.cards)
-        .filter(([id]) => state.deckFilter === "all" || draft.cards[id]?.type === state.deckFilter)
-        .sort(([a], [b]) => orderCompare(a, b))
-        .map(([id, count]) => {
-          const def = draft.cards[id];
-          return `<tr>
-          <td>${escapeHtml(def?.displayName ?? id)}<small class="muted"> ${escapeHtml(id)}</small></td>
-          <td class="rules-deck-type-column">${escapeHtml(def ? customCardCategoryLabel(def) : "未定义")}</td>
-          <td><div class="rules-count-cell"><button class="btn ghost quantity-step-btn" type="button" data-act="rules-deck-dec" data-card-id="${escapeAttr(id)}" aria-label="减少 ${escapeAttr(def?.displayName ?? id)} 数量"><span aria-hidden="true">-</span></button><input class="deck-count-input" data-card-id="${escapeAttr(id)}" data-ui-key="deck-count:${escapeAttr(id)}" data-state-value type="number" inputmode="numeric" min="1" step="1" value="${count}" aria-label="${escapeAttr(def?.displayName ?? id)} 数量" /><button class="btn ghost quantity-step-btn" type="button" data-act="rules-deck-inc" data-card-id="${escapeAttr(id)}" aria-label="增加 ${escapeAttr(def?.displayName ?? id)} 数量"><span aria-hidden="true">+</span></button></div></td>
-          <td><button class="btn danger" data-act="rules-deck-remove" data-card-id="${escapeAttr(id)}">移除</button></td>
-        </tr>`;
-        })
-        .join("");
-      const addable = Object.keys(draft.cards).filter((id) => !(id in draft.deck.cards)).sort(orderCompare);
-      body = `
-      <div class="rules-deck-toolbar">
-        <select id="reDeckFilter">
-          ${(["all", "ion", "operation", "special", "generic"] as const).map((value) => `<option value="${value}" ${state.deckFilter === value ? "selected" : ""}>${value === "all" ? "全部类型" : CUSTOM_CARD_TYPE_LABELS[value]}</option>`).join("")}
-        </select>
-        <span id="reDeckTotal" class="muted" aria-live="polite">牌堆总数 ${deckTotal}</span>
-      </div>
-      <div class="rules-table-wrap"><table class="data-table rules-deck-table"><colgroup><col /><col class="rules-deck-type-column" /><col /><col /></colgroup><thead><tr><th>牌面</th><th class="rules-deck-type-column">类型</th><th>数量</th><th>操作</th></tr></thead><tbody>${rows || `<tr><td colspan="4" class="muted">当前筛选无卡牌</td></tr>`}</tbody></table></div>
-      <div class="rules-deck-add">
-        <select id="reAddCardId">${addable.map((id) => `<option value="${escapeAttr(id)}">${escapeHtml(draft.cards[id]?.displayName ?? id)}（${escapeAttr(id)}）</option>`).join("")}</select>
-        <button class="btn" data-act="rules-deck-add" ${addable.length ? "" : "disabled"}>加入牌堆</button>
-      </div>
-    `;
-    }
-  } else if (tab === "deal") {
-    if (dealEditorLocked) {
-      body = `<div class="advanced-json-notice" role="status">${ADVANCED_PLAYER_DECK_EDITOR_NOTICE}</div>`;
-    } else {
-      const uniformTemplate = customUniformDealTemplate(draft);
-      const uniformDeal = uniformTemplate !== undefined;
-      const disableOpeningExchange = draft.setup.disableOpeningExchange === true;
-      const deal = uniformDeal ? [uniformTemplate] : (draft.deck.deal ?? []);
-      const seatBlocks = deal
-        .map((rule, seat) => {
-          const fixedEntries = Object.entries(rule.fixed ?? {}).sort(([a], [b]) => orderCompare(a, b));
-          const fixedRows = fixedEntries
-            .map(([id, count]) => `<tr>
-            <td>${escapeHtml(draft.cards[id]?.displayName ?? id)}<small class="muted"> ${escapeHtml(id)}</small></td>
-            <td><div class="rules-count-cell"><button class="btn ghost quantity-step-btn" type="button" data-act="rules-deal-fixed-dec" data-seat="${seat}" data-card-id="${escapeAttr(id)}" aria-label="减少座位 ${seat + 1} 的 ${escapeAttr(draft.cards[id]?.displayName ?? id)} 发牌张数"><span aria-hidden="true">-</span></button><input class="deck-count-input deal-fixed-count-input" data-seat="${seat}" data-card-id="${escapeAttr(id)}" data-ui-key="deal-count:${seat}:${escapeAttr(id)}" data-state-value type="number" inputmode="numeric" min="1" step="1" value="${count}" aria-label="座位 ${seat + 1} 的 ${escapeAttr(draft.cards[id]?.displayName ?? id)} 发牌张数" /><button class="btn ghost quantity-step-btn" type="button" data-act="rules-deal-fixed-inc" data-seat="${seat}" data-card-id="${escapeAttr(id)}" aria-label="增加座位 ${seat + 1} 的 ${escapeAttr(draft.cards[id]?.displayName ?? id)} 发牌张数"><span aria-hidden="true">+</span></button></div></td>
-            <td><button class="btn danger" data-act="rules-deal-fixed-remove" data-seat="${seat}" data-card-id="${escapeAttr(id)}">移除</button></td>
-          </tr>`)
-            .join("");
-          const addable = Object.keys(draft.deck.cards).filter((id) => draft.deck.cards[id] > 0 && !((rule.fixed ?? {})[id] > 0)).sort(orderCompare);
-          return `<div class="deal-seat ${uniformDeal ? "uniform-deal-seat" : ""}">
-          <div class="deal-seat-head"><strong>${uniformDeal ? "每位玩家" : `座位 ${seat + 1}`}</strong>
-            <label><span>补足手牌数</span><input class="deal-fill" data-seat="${seat}" type="number" inputmode="numeric" min="2" step="1" placeholder="使用全局值" value="${rule.fill ?? ""}" /></label>
-          </div>
-          <div class="rules-table-wrap deal-fixed-wrap"><table class="data-table deal-fixed-table"><colgroup><col /><col /><col /></colgroup><thead><tr><th>牌面</th><th>数量</th><th>操作</th></tr></thead><tbody>${fixedRows || `<tr><td colspan="3" class="muted">无固定发牌（全部随机补足）</td></tr>`}</tbody></table></div>
-          <div class="rules-deck-add">
-            <select class="deal-add-select" data-seat="${seat}">${addable.map((id) => `<option value="${escapeAttr(id)}">${escapeHtml(draft.cards[id]?.displayName ?? id)}（${escapeAttr(id)}）</option>`).join("")}</select>
-            <button class="btn" data-act="rules-deal-fixed-add" data-seat="${seat}" ${addable.length ? "" : "disabled"}>加入固定发牌</button>
-          </div>
-        </div>`;
-        })
-        .join("");
-      body = `
-      <div class="setup-grid modal-grid rules-display-settings rules-deal-settings">
-        <div class="field"><label class="checkbox-label"><input id="reUniformDeal" type="checkbox" ${uniformDeal ? "checked" : ""} /> 为所有用户发放一样的卡牌</label><small>勾选后只编辑一份“每位玩家”发牌模板，并按本局实际人数复制。</small></div>
-        <div class="field"><label class="checkbox-label"><input id="reDisableOpeningExchange" type="checkbox" ${disableOpeningExchange ? "checked" : ""} /> 禁止所有用户换牌</label><small>勾选后本局任何用户都无法换牌；联机局的加倍选择不受影响。</small></div>
-      </div>
-      <div class="field global-deal-fill"><label>全局补足手牌数</label><input id="reInitialHand" type="number" min="2" step="1" placeholder="开房时设置" value="${typeof draft.setup.initialHand === "number" ? draft.setup.initialHand : ""}" ${initialHandEditorLocked ? "disabled" : ""} /><small>${initialHandEditorLocked ? "由各人数的 JSON 设置决定" : "留空且所有席位均未填写补足数时，开房者可以设置；否则作为未单独填写席位的默认补足数。"}</small></div>
-      <p class="muted">${uniformDeal ? "统一模板会复制给开房时选择的每一位玩家；牌堆不足时只为该房间补入同种卡牌并更新本局规则快照。" : `为每个座位指定固定发牌与补足手牌数；座位数为 0 表示按全局补足数自动发牌。${deal.length > 0 ? `当前规定了 ${deal.length} 个座位，房间人数将固定为 ${deal.length} 人。` : ""}`}</p>
-      ${uniformDeal ? "" : `<div class="field deal-seat-count"><label>发牌座位数</label><input id="reDealSeatCount" data-state-value type="number" min="0" max="10" step="1" value="${deal.length}" /><small>输入完成或失焦后更新席位；0 表示自动发牌，不能只设 1 个席位</small></div>`}
-      ${seatBlocks}
-    `;
-    }
-  } else if (tab === "display") {
-    const autoStack = draft.display?.autoStack !== false;
-    const maxStack = draft.display?.maxStack ?? 0;
-    const orderList = draftDisplayOrder(draft)
-      .map((id, index) => renderDisplayOrderItem(draft.cards[id], id, index))
-      .join("");
-    body = `
-      <div class="setup-grid modal-grid rules-display-settings">
-        <div class="field"><label class="checkbox-label rules-display-toggle"><input id="reAutoStack" type="checkbox" ${autoStack ? "checked" : ""} /> 自动堆叠相同卡牌</label><small>勾选后手牌与换牌界面中同名牌自动堆叠显示</small></div>
-        <div class="field rules-display-max-stack" id="reMaxStackField" ${autoStack ? "" : "hidden"}><label>最大堆叠显示数量</label><input id="reMaxStack" type="number" min="0" max="99" step="1" value="${maxStack}" /><small>同名牌数量超过该值时按每堆该数量分堆显示，堆左上角照常显示“n×”；0 表示无限制（全部堆成一堆）</small></div>
-      </div>
-      <div class="section-title rules-display-order-head"><span class="rules-display-order-title">显示顺序</span><button class="btn" data-act="rules-order-edit">编辑</button></div>
-      <p class="muted rules-display-order-help">牌在换牌与游戏过程中的显示顺序；默认通用类型排在操作牌前面。</p>
-      <div class="display-order-list readonly-list rules-display-order-list">${orderList || `<div class="muted">暂无卡牌</div>`}</div>
-    `;
-  } else if (tab === "cards") {
-    const ids = Object.keys(draft.cards).sort(orderCompare);
-    const selected = state.selectedCardId && draft.cards[state.selectedCardId] ? state.selectedCardId : undefined;
-    const def = selected ? draft.cards[selected] : undefined;
-    const list = ids
-      .map((id) => `<button class="rules-card-item ${id === selected ? "selected" : ""}" style="--card-list-color:${escapeAttr(defaultTopColor(draft.cards[id]))}" data-act="rules-card-select" data-card-id="${escapeAttr(id)}"><span>${escapeHtml(draft.cards[id].displayName)}</span><small>${escapeHtml(customCardCategoryLabel(draft.cards[id]))}</small></button>`)
-      .join("");
-    const detail = def && selected
-      ? `
-        <div class="setup-grid modal-grid">
-          <div class="field"><label>卡牌 ID</label><input value="${escapeAttr(selected)}" disabled /></div>
-          <div class="field"><label>显示名称</label><input id="reCardName" maxlength="24" value="${escapeAttr(def.displayName)}" /></div>
-          <div class="field"><label>类型</label><input value="${escapeAttr(customCardCategoryLabel(def))}" disabled /></div>
-          <div class="field"><label>顶部色条</label><input id="reCardTopColor" type="color" value="${escapeAttr(def.topColor ?? defaultTopColor(def))}" /></div>
-          <div class="field wide"><label>卡牌说明</label><textarea id="reCardDescription" maxlength="500" rows="3" placeholder="可选；留空表示不显示说明">${escapeHtml(def.description ?? "")}</textarea><small>游戏中仅非经典的操作牌、特殊物质牌和通用牌显示说明气泡；离子牌不显示</small></div>
-        </div>
-        <p class="muted">行为定义（反应表 / steps / 监听器等），以 JSON 编辑并点击“应用卡牌定义”。</p>
-        <textarea id="reCardExtra" class="rules-json-input" rows="12">${escapeHtml(JSON.stringify(def, null, 2))}</textarea>
-        <div class="top-actions">
-          <button class="btn" data-act="rules-card-apply">应用卡牌定义</button>
-          <button class="btn danger" data-act="rules-card-delete">删除卡牌</button>
-        </div>
-      `
-      : `<p class="muted rules-card-selection-hint"><span class="desktop-card-selection-hint">从左侧选择一张卡牌进行编辑。</span><span class="mobile-card-selection-hint">从上方选择一张卡牌进行编辑。</span></p>`;
-    body = `
-      <div class="rules-cards-layout">
-        <div class="rules-card-list">${list}</div>
-        <div class="rules-card-detail">
-          ${detail}
-          <div class="top-actions"><button class="btn" data-act="rules-card-create-open">新建卡牌</button></div>
-        </div>
-      </div>
-    `;
-  } else {
-    body = `
-      <p class="muted">完整规则 JSON。编辑后点击“应用 JSON”生效；校验在保存时由服务器重新执行。</p>
-      <textarea id="reJsonText" class="rules-json-input" rows="18">${escapeHtml(JSON.stringify(draft, null, 2))}</textarea>
-      <div class="top-actions">
-        <button class="btn" data-act="rules-json-apply">应用 JSON</button>
-        <button class="btn" data-act="rules-json-import">导入 JSON 文件</button>
-        <button class="btn" data-act="export-rules-full">导出完整规则</button>
-      </div>
-      <input id="reJsonFile" type="file" accept="application/json,.json" class="visually-hidden" />
-    `;
-  }
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel rules-editor-dialog ${tab === "display" ? "rules-display-page" : ""} ${tab === "deck" || tab === "deal" ? "rules-editor-table-page" : ""}">
-        <div class="modal-head"><div><span class="dialog-kicker">自定义规则</span><h2>规则编辑器</h2></div><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="rules-tabs">${RULES_EDITOR_TABS.map(([value, label]) => {
-    const locked = value === "deck" ? deckEditorLocked : value === "deal" ? dealEditorLocked : false;
-    return `<button class="btn ${tab === value ? "primary" : "ghost"} ${locked ? "is-locked" : ""}" data-act="rules-editor-tab" data-tab="${value}" ${locked ? `aria-label="${label}（已在高级 JSON 中设定）"` : ""}>${label}${locked ? `<span class="rules-tab-lock" aria-hidden="true">高级</span>` : ""}</button>`;
-  }).join("")}</div>
-        ${body}
-        <div class="top-actions rules-editor-footer">
-          <span class="muted">${state.target === "create" ? "保存后用于创建新对局" : "保存后由服务器重新解析并通知所有玩家"}</span>
-          <button class="btn" data-act="rules-doc-download">下载规则说明</button>
-          <button class="btn" data-act="rules-template-download">下载 JSON 模板</button>
-          <button class="btn" data-act="dialog-close">取消</button>
-          <button class="btn primary" data-act="rules-editor-save">保存规则</button>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
 let displayOrderDragId: string | undefined;
 let displayOrderDropTarget: { id: string; before: boolean } | undefined;
 
@@ -3535,93 +2346,6 @@ function clearDisplayOrderIndicator(): void {
   displayOrderDropTarget = undefined;
   document.querySelectorAll<HTMLElement>(".display-order-item.dragging").forEach((el) => el.classList.remove("dragging"));
   document.querySelectorAll<HTMLElement>(".display-order-item.insert-before, .display-order-item.insert-after").forEach((el) => el.classList.remove("insert-before", "insert-after"));
-}
-
-function renderRulesDisplayOrderDialog(state: Extract<DialogState, { kind: "rules-display-order" }>): string {
-  const { editor, order } = state;
-  const items = order
-    .map((id, index) => renderDisplayOrderItem(editor.draft.cards[id], id, index, { draggable: true }))
-    .join("");
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel">
-        <div class="modal-head"><div><span class="dialog-kicker">显示</span><h2>编辑显示顺序</h2></div><button class="btn ghost" data-act="rules-order-cancel">取消</button></div>
-        <p class="muted">拖动条目调整顺序，保存后牌在换牌与游戏过程中按此顺序显示。</p>
-        <div class="display-order-list">${items || `<div class="muted">暂无卡牌</div>`}</div>
-        <div class="top-actions">
-          <button class="btn" data-act="rules-order-cancel">取消</button>
-          <button class="btn primary" data-act="rules-order-save">保存顺序</button>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
-function renderRulesCardCreateDialog(state: Extract<DialogState, { kind: "rules-card-create" }>): string {
-  const genericColor = newCardCategoryDefaults("generic").color;
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel">
-        <div class="modal-head"><div><span class="dialog-kicker">卡牌库</span><h2>新建卡牌</h2></div><button class="btn ghost" data-act="rules-card-create-cancel">取消</button></div>
-        <div class="setup-grid modal-grid">
-          <div class="field"><label>卡牌 ID</label><input id="rncId" maxlength="32" placeholder="例如 MyCard" /></div>
-          <div class="field"><label>显示名称</label><input id="rncName" maxlength="24" placeholder="例如 我的卡牌" /></div>
-          <div class="field"><label>类型</label><select id="rncType">${NEW_CARD_CATEGORIES.map((value) => `<option value="${value}" ${value === "generic" ? "selected" : ""}>${NEW_CARD_CATEGORY_LABELS[value]}</option>`).join("")}</select></div>
-          <div class="field" id="rncChargeField" hidden><label>电荷</label><input id="rncCharge" type="number" min="1" max="7" step="1" value="1" /><small>阳离子取正、阴离子取负的绝对值（1-7）</small></div>
-          <div class="field"><label>顶部色条</label><input id="rncTopColor" type="color" value="${escapeAttr(genericColor)}" /></div>
-          <div class="field wide"><label>卡牌说明</label><textarea id="rncDescription" maxlength="500" rows="3" placeholder="可选；留空表示不显示说明"></textarea></div>
-        </div>
-        <p class="muted">行为定义（反应表 / steps / 监听器等），可选 JSON 对象；与上方字段合并时显式字段优先。</p>
-        <textarea id="rncExtra" class="rules-json-input" rows="7" placeholder='例如 {"reactions":{"solid":["OH^-"]}}'></textarea>
-        ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
-        <div class="top-actions">
-          <button class="btn" data-act="rules-card-create-cancel">取消</button>
-          <button class="btn primary" data-act="rules-card-create-confirm">创建卡牌</button>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
-function renderRoomEditNoticeDialog(state: Extract<DialogState, { kind: "room-edit-notice" }>): string {
-  if (state.notice.problems?.length) {
-    return `
-      <div class="modal-backdrop">
-        <section class="modal panel room-edit-notice">
-          <div class="notice-orbit"><span>受限</span></div>
-          <div>
-            <span class="dialog-kicker">房间通知</span>
-            <h2>房间设置不符合开房者权限</h2>
-            <p class="muted">该房间由 ${escapeHtml(state.notice.updatedByNickname)} 创建，当前设置已不符合开房者的权限限制，游戏无法开始。</p>
-          </div>
-          <ul class="room-problem-list">
-            ${state.notice.problems.map((problem) => `<li>${escapeHtml(problem)}</li>`).join("")}
-          </ul>
-          <div class="top-actions"><button class="btn primary" data-act="dialog-close">我知道了</button></div>
-        </section>
-      </div>
-    `;
-  }
-  return `
-    <div class="modal-backdrop">
-      <section class="modal panel room-edit-notice">
-        <div class="notice-orbit"><span>已更新</span></div>
-        <div>
-          <span class="dialog-kicker">房间通知</span>
-          <h2>房间设置已修改</h2>
-          <p class="muted">${escapeHtml(state.notice.updatedByNickname)} 更新了房间设置。</p>
-        </div>
-        <div class="room-edit-summary">
-          <div><span>总玩家数</span><strong>${state.notice.capacity}</strong></div>
-          <div><span>底注</span><strong>${state.notice.baseBet}</strong></div>
-          <div><span>初始手牌</span><strong>${state.notice.initialHandSize ?? "默认"}</strong></div>
-          <div><span>出牌时间</span><strong>${state.notice.turnTimeLimitSec ?? "默认"}</strong></div>
-          <div><span>换牌时间</span><strong>${state.notice.openingExchangeSec ?? "默认"}</strong></div>
-        </div>
-        <div class="top-actions"><button class="btn primary" data-act="dialog-close">我知道了</button></div>
-      </section>
-    </div>
-  `;
 }
 
 function renderPasswordConfirm(): string {
@@ -3646,7 +2370,7 @@ function renderOpeningExchangeModal(): string {
   const openingTitle = exchangeDisabled ? "开局选择" : "开局换牌";
   if (shouldHideCompletedOnlineOpeningExchangeModal()) {
     return `
-      <div class="modal-backdrop">
+      <div class="modal-backdrop exchange-backdrop">
         <section class="modal panel exchange-wait-modal" role="dialog" aria-modal="true">
           <div class="modal-head"><h2>${openingTitle}</h2></div>
           <p class="muted">你已完成开局选择，正在等待其他玩家…</p>
@@ -3662,7 +2386,7 @@ function renderOpeningExchangeModal(): string {
   const left = mode === "online" ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : undefined;
   if (!seat) {
     return `
-      <div class="modal-backdrop soft-backdrop">
+      <div class="modal-backdrop soft-backdrop exchange-backdrop">
         <section class="modal panel">
           <div class="modal-head"><h2>${openingTitle}</h2></div>
           <p class="muted">${left === undefined ? "等待其他本地玩家完成选择。" : `${openingTitle}阶段，${left} 秒后开始。`}</p>
@@ -3680,7 +2404,7 @@ function renderOpeningExchangeModal(): string {
     openingExchangeSelection = new Set<number>();
   }
   return `
-    <div class="modal-backdrop">
+    <div class="modal-backdrop exchange-backdrop">
       <section class="modal panel">
         <div class="modal-head"><h2>${openingTitle}</h2><div class="top-actions">${left === undefined ? "" : `<span class="muted">${left} 秒</span>`}</div></div>
         <p class="muted">${exchangeDisabled ? "本局规则已禁止所有用户换牌。" : `${escapeHtml(seat.nickname)} 可弃置 ${seat.openingExchangeMin ?? 0}-${seat.openingExchangeMax ?? "不限"} 张牌并补等量牌。`}</p>
@@ -3764,18 +2488,143 @@ function onlineGameSettlesPoints(state: GameState): boolean {
   return state.players.some((player) => !player.bot && player.accountId && player.id !== winner.id);
 }
 
+/**
+ * **手牌**尺寸的唯一来源（手机 / 电脑两档，直接写进 :root 的 CSS 变量）。
+ *
+ *   --hand-card-w / --hand-card-h  手牌尺寸（styles.css 里 .hand-area .card 直接吃）
+ *
+ *   手机（window.innerWidth < 768）：76×106
+ *   电脑（window.innerWidth ≥ 768）：72×100
+ *
+ * 溶液区的牌**不在这里**了：它的大小按牌数算（N > 10 时等比缩小），
+ * 由 physics.ts 的 solutionCardSize() 写 `--sol-card-size`（见 attachSolutionMotion）。
+ * 一个区域一个来源，互不干扰。
+ *
+ * 为什么放在 JS 里：物理引擎需要的是**准确像素**，而 CSS 那套 clamp / vw / 媒体查询
+ * 既算不准、又会和物理边界各算一套。CSS 里一个 clamp / vw / 媒体查询都不参与卡牌宽高，
+ * 只负责 width/height:var(...)。牌内的化学式 / 种类 / 角标 / 留白仍然是
+ * calc(var(--card-width) × 系数)，所以字号永远跟着牌宽等比缩放，这里不需要再算字号。
+ */
+function updateCardSizes(): void {
+  const root = document.documentElement;
+  if (window.innerWidth < 768) {
+    // 手机：手指需要更大的触控面积，手牌比电脑大。
+    root.style.setProperty("--hand-card-w", "76px");
+    root.style.setProperty("--hand-card-h", "106px");
+    return;
+  }
+  // 电脑：屏幕大、鼠标精细，手牌小一点不挡战场。
+  root.style.setProperty("--hand-card-w", "72px");
+  root.style.setProperty("--hand-card-h", "100px");
+}
+
+/**
+ * window.resize：重算手牌尺寸 + **按新视口重新裁决溶液区物理**。
+ *
+ * 顺序：先 updateCardSizes()（手牌那两档吃视口宽度），
+ * 再 attachSolutionMotion()（幂等：重写 --sol-card-size → 重新量容器与牌 → 重新裁决 → 重设边界；
+ * 牌的位置走 motionCache，不会因为 resize 重新摆一遍）。
+ *
+ * 150ms 防抖：拖动窗口时 resize 一帧能来好几次，每次都重建物理循环太浪费。
+ */
+function handleCardSizeResize(): void {
+  updateCardSizes();
+  window.clearTimeout(cardSizeResizeTimer);
+  cardSizeResizeTimer = window.setTimeout(() => {
+    attachSolutionMotion(document.querySelector<HTMLElement>(".solution-zone"));
+    attachProductsMotion(document.querySelector<HTMLElement>(".products-zone"));
+  }, 150);
+}
+
+/** 装 resize 监听（幂等；模块顶层那次 render() → bind() 就会走到这里）。 */
+function bindCardSizeResize(): void {
+  if (cardSizeResizeBound) return;
+  cardSizeResizeBound = true;
+  window.addEventListener("resize", handleCardSizeResize);
+}
+
 function bind(): void {
   bindCardDescriptionBubbles();
+  bindCardActionFlyout();
+  document.querySelector<HTMLSelectElement>("#enoughCount")?.addEventListener("change", event => {
+    if (enoughHand) enoughHand.index = Number((event.currentTarget as HTMLSelectElement).value);
+  });
+  document.querySelector<HTMLButtonElement>("#enoughSubmit")?.addEventListener("click", async event => {
+    if (!enoughHand?.card) return;
+    const action = enoughHand.options.get(enoughHand.card)?.[enoughHand.index];
+    if (!action) return;
+    const button = event.currentTarget as HTMLButtonElement;
+    button.disabled = true;
+    try { await submit(action); } finally { button.disabled = false; }
+  });
+  // 主题色取色器 / 十六进制输入框：边改边写 :root 的 CSS 变量，不重渲染（否则输入框会失焦）。
+  document.querySelectorAll<HTMLInputElement>("[data-theme-color]").forEach((el) => {
+    el.addEventListener("input", () => {
+      const next = normalizeThemeColor(el.value);
+      if (!next) return; // 十六进制还没输完，先不动
+      applyThemeColor(next);
+      // 只由取色器回填输入框；反过来回填会打断键盘输入（比如 #abc 会被展开成 #aabbcc）。
+      if (el.type !== "color") return;
+      document.querySelectorAll<HTMLInputElement>("[data-theme-color]").forEach((peer) => {
+        if (peer !== el) peer.value = next;
+      });
+    });
+  });
   document.querySelectorAll<HTMLElement>("[data-act]").forEach((el) => {
     el.addEventListener("click", () => void handleAct(el.dataset.act!, el));
+  });
+  // 「管理 ▾」下拉：点菜单里的任意一项都收起菜单。项目自己的处理已经同步跑过（多数会自己 render 一次），
+  // 这里补一次渲染，保证「复制链接」「导出日志」这种不重渲染的操作也能把菜单收掉。
+  document.querySelectorAll<HTMLElement>(".top-menu-popover").forEach((popover) => {
+    popover.addEventListener("click", () => {
+      if (!topMenuOpen) return;
+      topMenuOpen = false;
+      render();
+    });
+  });
+  // 点击弹窗外的遮罩即关闭。必须判定 event.target 就是遮罩本身：如果直接给遮罩加
+  // data-act，弹窗内部的点击会冒泡上来，导致点「切换注册」「提交」等按钮时弹窗被关掉。
+  document.querySelectorAll<HTMLElement>("[data-backdrop-dismiss]").forEach((el) => {
+    el.addEventListener("click", (event) => {
+      if (event.target !== el) return;
+      if (modal?.kind === "actions") return; // 托管的强制选择必须走弹窗内的按钮
+      // 登录/注册弹窗没有关闭按钮：点遮罩等同「游客继续」，否则全屏遮罩会一直盖住
+      // 下面的界面并吞掉所有点击（超时/空闲时重新弹出的登录框尤其容易卡住界面）。
+      if (modal?.kind === "auth") {
+        dismissAuthModalAsGuest();
+        return;
+      }
+      if (modal) {
+        // 点遮罩关闭和弹窗里的「关闭」按钮走同一套退路：设置里开出来的几屏退回设置弹窗。
+        modal = parentModalAfterClose();
+        render();
+      }
+    });
   });
   document.querySelectorAll<HTMLElement>("[data-card]").forEach((el) => {
     el.addEventListener("click", () => {
       const card = el.dataset.card as CardId | "all";
       const index = Number(el.dataset.cardIndex);
+      if (enoughHand) {
+        if (!enoughHand.options.has(card)) return;
+        if (!isIon(card)) return;
+        if (el.closest(".handbar")) playOriginElement = capturePlayOrigin(el) ?? null;
+        toggleCardActionFlyout(el, card);
+        return;
+      }
+      // 记下「玩家刚刚点的是哪一张手牌」：出牌平移动画（play-anim.ts）从这张牌的位置起飞。
+      // 存的是**快照**（矩形 + 一份深拷贝），不是元素引用：点牌到真正出牌之间可能插进一次整页
+      // 重渲染（「多条合法操作 → 弹窗 → 选中」这条路径就是先 render() 再 submit()），
+      // 元素引用当场失效会让动画量到 0×0 而静默跳过——那正是「牌瞬间闪现」。
+      // 只认手牌区里的牌（溶液区 / 生成物区的牌没有 data-card，这里再兜一层更保险）。
+      if (el.closest(".handbar")) playOriginElement = capturePlayOrigin(el) ?? null;
       if (cardClickTimer) window.clearTimeout(cardClickTimer);
       cardClickTimer = window.setTimeout(() => {
         cardClickTimer = 0;
+        // 单击优先弹悬浮操作窗（触屏点按走的是同一个 click）。窗子接管了这次点击就直接 return，
+        // 不再走下面的「选中 + render()」——那正是要避开的全量重建。
+        // 220ms 防抖沿用原样，只为给双击让路：不防抖的话双击会先闪一下窗子再跳出操作弹窗。
+        if (el.isConnected && card !== "all" && toggleCardActionFlyout(el, card)) return;
         if (card === "all") {
           selectedCard = "all";
           selectedHandIndex = null;
@@ -3793,6 +2642,7 @@ function bind(): void {
     });
     el.addEventListener("dblclick", (event) => {
       event.preventDefault();
+      if (enoughHand) return;
       if (cardClickTimer) window.clearTimeout(cardClickTimer);
       cardClickTimer = 0;
       void handleCardDoubleClick(el.dataset.card as CardId | "all", Number(el.dataset.cardIndex));
@@ -4387,6 +3237,19 @@ function bind(): void {
       .querySelector<HTMLSelectElement>(`#${prefix}AdvancedAiMode`)
       ?.addEventListener("change", () => updateAdvancedAiGrantFields(prefix));
   }
+  // 卡牌尺寸（updateCardSizes）：只管**手牌**那两档，写进 :root 的 CSS 变量，
+  // .hand-area .card 直接吃 —— CSS 里再也没有 clamp / vw / 媒体查询参与手牌尺寸。
+  // 溶液区的牌由 physics.ts 按牌数算 --sol-card-size（N 变了尺寸就变），不用在这里传。
+  // bindCardSizeResize() 只在第一次真正装监听（之后都是空转），窗口 resize 时重算尺寸并重建物理边界。
+  updateCardSizes();
+  bindCardSizeResize();
+  // 溶液区物理（physics.ts）：整页重渲染会换掉所有节点，所以每次 bind 都重新挂一次（函数本身幂等）。
+  // 挂载时会把上一轮的坐标/速度缓存接管过来，液体里的牌不会因为重渲染重新摆一遍。
+  // 牌尺寸也不用在这里传：attachSolutionMotion 会先写 --sol-card-size 再实测 rect。
+  attachSolutionMotion(document.querySelector<HTMLElement>(".solution-zone"));
+  // 生成物区物理（products-physics.ts）：和溶液区**完全独立**的一套引擎（浮力 / 重力 / 分区碰撞），
+  // 同样整页重渲染换节点，所以每次 bind 都重新挂一次（函数本身幂等，位置按实体指纹缓存接管）。
+  attachProductsMotion(document.querySelector<HTMLElement>(".products-zone"));
 }
 
 async function handleAct(action: string, el?: HTMLElement): Promise<void> {
@@ -4397,14 +3260,32 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
       input.focus();
     }
   }
+  if (action === "open-lucky") {
+    // 值在这里算一次存进 modal，重渲染时不会变。
+    modal = { kind: "lucky", value: todayLuckyValue() };
+    render();
+  }
   if (action === "open-credits") {
-    modal = { kind: "credits" };
+    // 从设置弹窗点「关于项目」进来的，关闭时回到设置弹窗而不是把整个弹窗关掉。
+    modal = { kind: "credits", fromSettings: modal?.kind === "settings" };
+    render();
+  }
+  if (action === "open-settings") {
+    await openSettingsModal();
+  }
+  if (action === "settings-tab") {
+    const tab = el?.dataset.tab;
+    if (tab === "general" || tab === "users" || tab === "tickets") await setSettingsTab(tab);
+  }
+  if (action === "settings-theme-reset") {
+    applyThemeColor(DEFAULT_THEME_COLOR);
     render();
   }
   if (action === "sound") {
     audio.enabled = !audio.enabled;
     localStorage.setItem("ionStormAudio", audio.enabled ? "1" : "0");
-    audio.play("click");
+    // 刻意不在这里播放提示音：声音刚被打开时播放会让人误以为按钮只切换了声音、
+    // 没有切换状态（反之亦然）。状态本身由按钮文案体现。
     render();
   }
   if (action === "open-auth") {
@@ -4421,28 +3302,40 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     render();
   }
   if (action === "guest-continue") {
-    localStorage.setItem("ionStormGuestOk", "1");
-    modal = null;
-    render();
+    dismissAuthModalAsGuest();
   }
   if (action === "auth-submit") {
     await submitAuth();
   }
   if (action === "toggle-account-menu") {
     accountMenuOpen = !accountMenuOpen;
+    topMenuOpen = false;
+    statusMenuOpen = false;
     render();
   }
-  if (action === "open-users") {
+  if (action === "toggle-top-menu") {
+    topMenuOpen = !topMenuOpen;
     accountMenuOpen = false;
-    await openUserManagement();
+    statusMenuOpen = false;
+    render();
+  }
+  if (action === "toggle-status-menu") {
+    statusMenuOpen = !statusMenuOpen;
+    accountMenuOpen = false;
+    topMenuOpen = false;
+    render();
   }
   if (action === "open-leaderboard") {
     accountMenuOpen = false;
     await openLeaderboard();
   }
-  if (action === "go-home") {
-    history.pushState({}, "", "/");
-    dialog = null;
+  if (action === "open-profile") {
+    accountMenuOpen = false;
+    modal = { kind: "profile" };
+    render();
+  }
+  if (action === "edit-profile") {
+    dialog = { kind: "profile-edit" };
     render();
   }
   if (action === "go-invite") {
@@ -4746,7 +3639,8 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
   }
   if (action === "modal-close") {
     if (modal?.kind === "actions" && modal.forced) return;
-    modal = null;
+    // 邀请码/激活码/项目信息是从设置弹窗里开出来的，关闭时退回设置弹窗（见 parentModalAfterClose）。
+    modal = parentModalAfterClose();
     render();
   }
   if (action === "modal-submit") {
@@ -5089,12 +3983,20 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     dialog = { kind: "leave-room", local: mode === "local" };
     render();
   }
+  if (action === "disband-room") {
+    if (mode !== "online" || !room) return;
+    dialog = { kind: "leave-room", local: false, disband: true };
+    render();
+  }
   if (action === "confirm-leave-room") {
     if (el?.dataset.local === "true") {
       location.reload();
       return;
     }
     await exitOnlineRoom();
+  }
+  if (action === "confirm-disband-room") {
+    await disbandOnlineRoom();
   }
   if (action === "restart-local" && mode === "local" && game?.status === "ended") {
     const nextGame = createRulesetRematch(game);
@@ -5321,192 +4223,62 @@ async function joinRoom(code: string, botsToAdd = 0): Promise<void> {
   connectSocket(code, contextVersion);
 }
 
-function connectSocket(code: string, contextVersion = gameContextVersion, preserveFallback = false): void {
-  const previousSocket = socket;
-  socket = undefined;
-  previousSocket?.close();
-  if (!preserveFallback) {
-    stopPolling();
-    httpFallback = false;
-  }
-  const wsProtocol = location.protocol === "https:" ? "wss" : "ws";
-  let nextSocket: WebSocket;
-  try {
-    nextSocket = new WebSocket(`${wsProtocol}://${location.host}/ws?code=${encodeURIComponent(code)}`);
-  } catch {
-    startHttpFallback(code, contextVersion);
-    scheduleSocketReconnect(code, contextVersion);
-    return;
-  }
-  socket = nextSocket;
-  if (websocketFallbackTimer) window.clearTimeout(websocketFallbackTimer);
-  websocketFallbackTimer = window.setTimeout(() => {
-    if (isOnlineContext(code, contextVersion) && nextSocket.readyState !== WebSocket.OPEN) startHttpFallback(code, contextVersion);
-  }, 1800);
-  nextSocket.onopen = () => {
-    if (!isOnlineContext(code, contextVersion) || socket !== nextSocket) {
-      nextSocket.close();
-      return;
+/**
+ * WS 消息的处理入口（连接本身在 online.ts）。
+ *
+ * online.ts 只负责「解析 JSON + 校验这条消息还属于当前上下文与当前 socket」，然后把消息原样递进来：
+ * 这里才碰对局状态——同步服务端时钟、合并房间/对局快照、处理退房 / 解散 / 动作被拒这些跳转。
+ * reply 在同一条 socket 上回包（补建 AI、gameStartedAck）；code 是这条连接加入的房间码，
+ * 不能用 room?.code 现取，因为中途 applyServerPayload 可能已经动过 room。
+ */
+function handleSocketMessage(code: string, msg: any, reply: (payload: Record<string, unknown>) => void): void {
+  syncServerClock(msg.serverNow);
+  if (msg.type === "joined") {
+    selfId = msg.playerId;
+    localStorage.setItem("ionStormPlayerId", selfId);
+    applyServerPayload(msg);
+    for (let i = 0; i < pendingOnlineBots; i++) {
+      reply({ type: "addBot", code, ownerId: selfId });
     }
-    if (websocketFallbackTimer) window.clearTimeout(websocketFallbackTimer);
-    if (websocketRetryTimer) window.clearTimeout(websocketRetryTimer);
-    websocketRetryTimer = 0;
-    stopPolling();
-    httpFallback = false;
-    startReconcilePolling(code, contextVersion);
-    nextSocket.send(JSON.stringify({ type: "joinRoom", code, playerId: selfId, token: authToken || undefined }));
-  };
-  nextSocket.onmessage = (event) => {
-    if (!isOnlineContext(code, contextVersion) || socket !== nextSocket) return;
-    let msg: any;
-    try {
-      msg = JSON.parse(event.data);
-    } catch {
-      return;
-    }
-    syncServerClock(msg.serverNow);
-    if (msg.type === "joined") {
-      selfId = msg.playerId;
-      localStorage.setItem("ionStormPlayerId", selfId);
-      applyServerPayload(msg);
-      for (let i = 0; i < pendingOnlineBots; i++) {
-        nextSocket.send(JSON.stringify({ type: "addBot", code, ownerId: selfId }));
-      }
-      pendingOnlineBots = 0;
-    }
-    if (msg.type === "gameStarted") {
-      applyServerPayload(msg, { sound: true });
-      nextSocket.send(JSON.stringify({ type: "gameStartedAck", code, playerId: selfId, gameId: msg.gameId }));
-    }
-    if (msg.type === "refreshStateResult") {
-      if (msg.requestId === lastRefreshRequestId) {
-        refreshPending = false;
-      }
-      applyServerPayload(msg, { sound: true });
-      render();
-    }
-    if (msg.type === "roomState") applyServerPayload(msg);
-    if (msg.type === "gameState") {
-      applyServerPayload(msg, { sound: true });
-    }
-    if (msg.type === "leftRoom") leaveRemovedRoom("你已退出房间");
-    if (msg.type === "duelDissolved") {
-      toast("决斗房间已结束，请刷新查看终局");
-      void manualRefreshState();
-    }
-    if (msg.type === "actionRejected") {
-      resetModalActionSubmission();
-      toast(msg.message);
-      render();
-    }
-  };
-  nextSocket.onerror = () => {
-    if (isOnlineContext(code, contextVersion)) {
-      startHttpFallback(code, contextVersion);
-      scheduleSocketReconnect(code, contextVersion);
-    }
-  };
-  nextSocket.onclose = () => {
-    if (socket === nextSocket) socket = undefined;
-    if (isOnlineContext(code, contextVersion) && game?.status !== "ended") {
-      startHttpFallback(code, contextVersion);
-      scheduleSocketReconnect(code, contextVersion);
-    }
-  };
-}
-
-function scheduleSocketReconnect(code: string, contextVersion = gameContextVersion): void {
-  if (websocketRetryTimer || !isOnlineContext(code, contextVersion) || game?.status === "ended") return;
-  websocketRetryTimer = window.setTimeout(() => {
-    websocketRetryTimer = 0;
-    if (!isOnlineContext(code, contextVersion) || game?.status === "ended") return;
-    if (socket?.readyState === WebSocket.OPEN) return;
-    connectSocket(code, contextVersion, true);
-  }, WEBSOCKET_RETRY_INTERVAL_MS);
-}
-
-function startHttpFallback(code: string, contextVersion = gameContextVersion): void {
-  if (httpFallback || !isOnlineContext(code, contextVersion) || game?.status === "ended") return;
-  toast("WebSocket 不可用，已切换为 HTTP 兼容模式");
-  ensureHttpPolling(code, contextVersion);
-  scheduleSocketReconnect(code, contextVersion);
-  if (pendingOnlineBots > 0) {
-    const count = pendingOnlineBots;
     pendingOnlineBots = 0;
-    for (let i = 0; i < count; i++) void httpPost(`/api/rooms/${code}/bots`, { ownerId: selfId });
   }
-}
-
-function ensureHttpPolling(code: string, contextVersion = gameContextVersion): void {
-  if (!isOnlineContext(code, contextVersion)) return;
-  httpFallback = true;
-  stopReconcilePolling();
-  if (pollInterval) return;
-  void pollRoomState(code, contextVersion, true);
-  pollInterval = window.setInterval(() => void pollRoomState(code, contextVersion), HTTP_FALLBACK_POLL_INTERVAL_MS);
-}
-
-function stopPolling(): void {
-  if (pollInterval) window.clearInterval(pollInterval);
-  pollInterval = 0;
-}
-
-function startHeartbeat(): void {
-  if (heartbeatInterval) return;
-  const code = room?.code;
-  const contextVersion = gameContextVersion;
-  if (!code || !isOnlineContext(code, contextVersion)) return;
-  const heartbeat = () => {
-    if (!isOnlineContext(code, contextVersion)) {
-      stopHeartbeat();
-      return;
+  if (msg.type === "gameStarted") {
+    applyServerPayload(msg, { sound: true });
+    reply({ type: "gameStartedAck", code, playerId: selfId, gameId: msg.gameId });
+  }
+  if (msg.type === "refreshStateResult") {
+    if (msg.requestId === lastRefreshRequestId) {
+      refreshPending = false;
     }
-    if (game?.status === "ended") {
-      stopHeartbeat();
-      return;
-    }
-    if (socket?.readyState === WebSocket.OPEN && selfId) {
-      socket.send(JSON.stringify({ type: "heartbeat", code, playerId: selfId }));
-    }
-  };
-  heartbeat();
-  heartbeatInterval = window.setInterval(heartbeat, WEBSOCKET_HEARTBEAT_INTERVAL_MS);
-}
-
-function stopHeartbeat(): void {
-  if (heartbeatInterval) window.clearInterval(heartbeatInterval);
-  heartbeatInterval = 0;
-}
-
-function startReconcilePolling(code: string, contextVersion = gameContextVersion): void {
-  stopReconcilePolling();
-  if (httpFallback || !isOnlineContext(code, contextVersion)) return;
-  reconcileInterval = window.setInterval(() => {
-    if (isOnlineContext(code, contextVersion)) void pollRoomState(code, contextVersion);
-  }, WEBSOCKET_RECONCILE_INTERVAL_MS);
-}
-
-function stopReconcilePolling(): void {
-  if (reconcileInterval) window.clearInterval(reconcileInterval);
-  reconcileInterval = 0;
-}
-
-function stopOnlineTimers(): void {
-  stopPolling();
-  stopReconcilePolling();
-  stopHeartbeat();
-  httpFallback = false;
-  lastRoomStatePollAt = 0;
-  lastPresenceSyncAt = 0;
-  if (websocketFallbackTimer) window.clearTimeout(websocketFallbackTimer);
-  websocketFallbackTimer = 0;
-  if (websocketRetryTimer) window.clearTimeout(websocketRetryTimer);
-  websocketRetryTimer = 0;
+    applyServerPayload(msg, { sound: true });
+    render();
+  }
+  if (msg.type === "roomState") applyServerPayload(msg);
+  if (msg.type === "gameState") {
+    applyServerPayload(msg, { sound: true });
+  }
+  if (msg.type === "leftRoom") leaveRemovedRoom("你已退出房间");
+  // 房主解散 / 最后一个真人离开：服务端已经把这个房间删了，本地直接把状态清干净回主界面。
+  if (msg.type === "roomDisbanded") leaveRemovedRoom(typeof msg.message === "string" && msg.message ? msg.message : "房间已解散");
+  if (msg.type === "duelDissolved") {
+    toast("决斗房间已结束，请刷新查看终局");
+    void manualRefreshState();
+  }
+  if (msg.type === "actionRejected") {
+    resetModalActionSubmission();
+    toast(msg.message);
+    render();
+  }
 }
 
 function beginGameContextSwitch(): number {
+  logOpen = false;
+  resetRemovalFx();
+  resetTableFx();
   gameContextVersion += 1;
   roomJoinVersion += 1;
+  topMenuOpen = false;
+  statusMenuOpen = false;
   resetAdvancedAiState();
   stopOnlineTimers();
   if (timerInterval) window.clearInterval(timerInterval);
@@ -5523,9 +4295,7 @@ function beginGameContextSwitch(): number {
   activeTouchCardDescriptionKey = "";
   if (modalActionSubmissionTimer) window.clearTimeout(modalActionSubmissionTimer);
   modalActionSubmissionTimer = 0;
-  const previousSocket = socket;
-  socket = undefined;
-  previousSocket?.close();
+  closeSocket();
   activeWinMusic?.pause();
   activeWinMusic = undefined;
   if (activeWinMusicUrl) URL.revokeObjectURL(activeWinMusicUrl);
@@ -5562,146 +4332,7 @@ function syncServerClock(serverNow: unknown): void {
   serverClock = { serverNow, clientNow: performance.now() };
 }
 
-async function pollRoomState(code: string, contextVersion = gameContextVersion, force = false): Promise<void> {
-  if (!selfId || !isOnlineContext(code, contextVersion)) return;
-  if (roomStatePollPromise) return roomStatePollPromise;
-  const now = Date.now();
-  const minimumDelay = document.hidden
-    ? HTTP_POLL_HIDDEN_MIN_DELAY_MS
-    : game?.status === "playing" || game?.status === "opening-exchange"
-      ? HTTP_POLL_PLAYING_MIN_DELAY_MS
-      : HTTP_POLL_LOBBY_MIN_DELAY_MS;
-  if (!force && now - lastRoomStatePollAt < minimumDelay) return;
-  lastRoomStatePollAt = now;
-  const playerId = selfId;
-  const includePresence = now - lastPresenceSyncAt >= HTTP_PRESENCE_SYNC_INTERVAL_MS;
-  if (includePresence) lastPresenceSyncAt = now;
-  let request!: Promise<void>;
-  request = (async () => {
-    try {
-      const data = await httpGet(
-        `/api/rooms/${code}/state?playerId=${encodeURIComponent(playerId)}${includePresence ? "&presence=1" : ""}`,
-      );
-      if (!isOnlineContext(code, contextVersion)) return;
-      applyServerPayload(data);
-    } catch (error) {
-      if (includePresence) lastPresenceSyncAt = 0;
-      if (
-        isOnlineContext(code, contextVersion) &&
-        error instanceof Error &&
-        (error.message.includes("没有权限操作该席位") ||
-          error.message.includes("席位不存在") ||
-          error.message.includes("房间不存在或已回收"))
-      ) {
-        leaveRemovedRoom(error.message.includes("不存在") ? "决斗房间已自动解散" : undefined);
-      }
-      // Other failures retry on the next interval without noisy intranet toasts.
-    } finally {
-      if (roomStatePollPromise === request) roomStatePollPromise = undefined;
-    }
-  })();
-  roomStatePollPromise = request;
-  return request;
-}
-
-async function sendOnlineMessage(wsMessage: Record<string, unknown>, httpPath: string, body: Record<string, unknown>): Promise<void> {
-  const code = room?.code;
-  const contextVersion = gameContextVersion;
-  if (!code || !isOnlineContext(code, contextVersion)) return;
-  if (!httpFallback && socket?.readyState === WebSocket.OPEN) {
-    try {
-      socket.send(JSON.stringify(wsMessage));
-      return;
-    } catch {
-      startHttpFallback(code, contextVersion);
-    }
-  }
-  try {
-    ensureHttpPolling(code, contextVersion);
-    const data = await httpPost(httpPath, body);
-    if (!isOnlineContext(code, contextVersion)) return;
-    applyServerPayload(data, { sound: true });
-  } catch (error) {
-    if (!isOnlineContext(code, contextVersion)) return;
-    if (error instanceof Error && error.message.includes("决斗房间已自动解散")) {
-      leaveRemovedRoom("决斗房间已自动解散");
-      return;
-    }
-    toast(error instanceof Error ? error.message : "请求失败");
-  }
-}
-
-async function httpGet(path: string) {
-  const res = await fetch(path, { headers: authHeaders(false) });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? "请求失败");
-  return data;
-}
-
-async function httpPost(path: string, body: Record<string, unknown>) {
-  const res = await fetch(path, {
-    method: "POST",
-    headers: authHeaders(),
-    body: JSON.stringify(body),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? data.message ?? "请求失败");
-  return data;
-}
-
-async function httpPatch(path: string, body: Record<string, unknown>) {
-  const res = await fetch(path, {
-    method: "PATCH",
-    headers: authHeaders(),
-    body: JSON.stringify(body),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? data.message ?? "请求失败");
-  return data;
-}
-
-async function httpDelete(path: string, body?: unknown) {
-  const res = await fetch(path, {
-    method: "DELETE",
-    headers: authHeaders(Boolean(body)),
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? data.message ?? "请求失败");
-  return data;
-}
-
-function authHeaders(json = true): HeadersInit {
-  const headers: Record<string, string> = json ? { "content-type": "application/json" } : {};
-  if (authToken) headers.authorization = `Bearer ${authToken}`;
-  headers["x-ion-device-id"] = deviceId;
-  headers["x-ion-browser-fingerprint"] = browserFingerprint;
-  return headers;
-}
-
-function ensureDeviceId(): string {
-  const existing = localStorage.getItem(DEVICE_ID_KEY);
-  if (existing && /^[A-Za-z0-9_-]{16,160}$/.test(existing)) return existing;
-  const created =
-    typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID().replace(/-/g, "")
-      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
-  localStorage.setItem(DEVICE_ID_KEY, created);
-  return created;
-}
-
-function buildBrowserFingerprint(): string {
-  const existing = /(?:^|;\s*)ionStormBrowserEnv=([A-Za-z0-9_-]{16,160})(?:;|$)/.exec(document.cookie)?.[1];
-  if (existing) return existing;
-  const created =
-    typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID().replace(/-/g, "")
-      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
-  document.cookie = `ionStormBrowserEnv=${created}; Max-Age=34560000; Path=/; SameSite=Strict`;
-  return created;
-}
-
-function applyServerPayload(data: { room?: RoomSummary; game?: AnyGameState; message?: string; error?: string; serverNow?: number; duelDissolved?: boolean }, options: { sound?: boolean } = {}): void {
+function applyServerPayload(data: ServerPayload, options: { sound?: boolean } = {}): void {
   if (data.duelDissolved) {
     toast("决斗房间已结束，请刷新查看终局");
   }
@@ -5774,7 +4405,11 @@ function applyServerPayload(data: { room?: RoomSummary; game?: AnyGameState; mes
     if (options.sound) playStateSound(previous, data.game, drewCards);
     playCustomAudioEvents(game);
   }
-  if (data.error || data.message) toast(data.error ?? data.message!);
+  // 引擎成功时返回的 message 恒为 "ok"（engine.ts / custom-engine.ts），那是协议常量、不是给人看的文案。
+  // 只弹错误和真正的提示；服务端也已不再在成功响应里带 message，这条是兜底，防止旧响应 / 别的入口
+  // 再把这个 "ok" 弹成 toast。
+  const notice = data.error ?? data.message;
+  if (notice && notice !== "ok") toast(notice);
   if (changed) render();
 }
 
@@ -5925,7 +4560,9 @@ async function submitBulkGrantPoints(): Promise<void> {
     dialog = null;
     toast("积分已发放");
     await loadUsersPage();
-    if (location.pathname === "/activation") await loadActivationPage();
+    // 弹窗版激活码管理里也能发积分（工具条上的「一键发放积分」），发完顺手把它的列表刷新一下。
+    // 判据从「地址是不是 /activation」换成「当前开着的是不是激活码弹窗」——/activation 路由已经没了。
+    if (modal?.kind === "activation") await loadActivationCodes();
   } catch (error) {
     setDialogError(error instanceof Error ? error.message : "发放失败");
     render();
@@ -6058,6 +4695,35 @@ async function exitOnlineRoom(): Promise<void> {
   }
 }
 
+/**
+ * 解散房间（房主，或房间里只剩自己一个真人时）。走独立的 /disband 接口：服务端会把房间从
+ * 内存/Redis/KV 里彻底删掉、释放房间码，并给房里所有在线玩家推 roomDisbanded。
+ */
+async function disbandOnlineRoom(): Promise<void> {
+  if (!room || roomExitInFlight) return;
+  const code = room.code;
+  const contextVersion = gameContextVersion;
+  roomExitInFlight = true;
+  dialog = null;
+  render();
+  try {
+    await httpPost(`/api/rooms/${code}/disband`, { playerId: selfId });
+    if (isOnlineContext(code, contextVersion)) leaveRemovedRoom("房间已解散");
+  } catch (error) {
+    if (!isOnlineContext(code, contextVersion)) return;
+    roomExitInFlight = false;
+    dialog = { kind: "leave-room", local: false, disband: true, error: error instanceof Error ? error.message : "解散房间失败" };
+    render();
+  }
+}
+
+/** 取走「最近一次点过的那张手牌」的快照（变量本体在文件顶部的全局状态区，那里有完整注释）。 */
+function takePlayOrigin(): PlayOrigin | undefined {
+  const origin = playOriginElement;
+  playOriginElement = null;
+  return origin ?? undefined;
+}
+
 async function submit(action: RulesetAction | CustomActionIntent): Promise<void> {
   const isOpeningIntent =
     !isCustomLegalAction(action) &&
@@ -6065,10 +4731,28 @@ async function submit(action: RulesetAction | CustomActionIntent): Promise<void>
       (action as ActionIntent).type === "opening-double" ||
       ((action as CustomActionIntent).type === "custom" &&
         ((action as CustomActionIntent).choiceId === "opening-exchange" || (action as CustomActionIntent).choiceId === "opening-double")));
+  // ── ⓪ 上一段反应特效的状态还没落地：先补提交 ─────────────────────────────────────
+  // 反应特效的 650ms 里状态是**故意**不更新的（用户要求：克隆体飞完之前不许 render，
+  // 否则沉淀会先出现在终点、再被飞一次）。不先 flush，这次出牌就会拿同一个旧状态去校验。
+  flushReactionFx();
+  // ── ① 出牌动画的拦截点就在这里：submit() 的**第一行有效逻辑**，而且是在 applyRulesetAction 之前 ──
+  // 这时手牌还在 DOM 里，量 getBoundingClientRect()、建克隆体、算随机落点全部在这一步完成；
+  // 之后才轮到「改状态 → 立刻重渲染 → 克隆体飞 → 落地交物理」。见下方整段注释。
+  const ghost = startPlayGhostFor(action);
   if (mode === "online" && room) {
+    // ── 联机：结果在服务端，本地算不出产物 → 反应特效只能按 DOM 指纹差集找（见 reaction-fx.ts）──
+    const reactionFx = startReactionFxFor(action, ghost);
+    if (reactionFx) ghost?.cancel();
     const intent = isCustomLegalAction(action) ? { type: "custom" as const, actionId: action.id } : action;
     const seat = isOpeningIntent ? openingExchangePlayer() : visibleSeat();
-    if (!seat) return;
+    if (!seat) {
+      ghost?.cancel();
+      cancelReactionFx();
+      return;
+    }
+    // 机器人代打（房主客户端替托管席位提交）：手牌是隐藏占位，不该有「从手里飞出去」的动画。
+    if (seat.bot) ghost?.cancel();
+    const onlineGhost = seat.bot || reactionFx ? undefined : ghost;
     if (seat.bot) {
       await sendOnlineMessage(
         { type: "botAction", code: room.code, ownerId: selfId, botId: seat.id, action: intent },
@@ -6082,24 +4766,327 @@ async function submit(action: RulesetAction | CustomActionIntent): Promise<void>
         { playerId: seat.id, action: intent },
       );
     }
+    // 联机模式：状态由服务端推回来，本地不 render()。落点照旧先挂上——推回来的那次 render 会把
+    // 真实牌藏到落点上，克隆体落地后再放开；服务端慢到超过落点有效期时退化成「直接出现」，
+    // 不会把界面卡住（克隆体有自己的 300ms 兜底）。
+    armPlayGhost(onlineGhost);
+    await settlePlayGhost(onlineGhost);
     selectedCard = "all";
     selectedHandIndex = null;
     return;
   }
-  if (!game) return;
+  if (!game) {
+    ghost?.cancel();
+    return;
+  }
   const seat = isOpeningIntent ? openingExchangePlayer() : activeSeat();
-  if (!seat) return;
+  if (!seat) {
+    ghost?.cancel();
+    return;
+  }
   const previous = game;
+  // ── ② 纯计算：applyRulesetAction 只**返回**新状态，不改 game、不碰 DOM ──────────────
+  // 先算出来，才能知道「这一手会不会被拒」「这次反应的产物是气体还是沉淀」（决定冷暖光与入场方向）。
   const result = applyRulesetAction(previous, seat.id, action);
-  const drewCards = trackDrawAnimation(result.game);
-  game = result.game;
   selectedCard = "all";
   selectedHandIndex = null;
-  if (result.ok) playActionSound(action, drewCards);
-  else toast(result.message);
+  if (!result.ok) {
+    ghost?.cancel();
+    toast(result.message);
+    if (ghost) logPlayAnimDecision("撤回（动作被引擎拒绝）", { action });
+    // 原路径在这里也会重渲染一次（把选中 / 高亮态清掉）；toast() 只往 body 里塞一个提示条，
+    // 自己不 render，所以这一句不能省。
+    render();
+    return;
+  }
+  // ── ③ 反应特效：仍然在**任何状态写入之前**起手 ──────────────────────────────────
+  // 目标替身、手牌替身、「旧产物基线」三件事只有此刻拍得到。状态与渲染交给它的 commit 回调：
+  // 光晕结束那一刻才 applyAction + render()，所以整段动画期间人眼看到的都还是这一手之前的样子。
+  const reactionFx = startReactionFxFor(action, ghost, { next: result.game, previous, seatId: seat.id });
+  if (reactionFx) {
+    ghost?.cancel();
+    return;
+  }
+  // ── ④ 没有特效：原路径，立刻改状态 + 渲染 ────────────────────────────────────────
+  const drewCards = trackDrawAnimation(result.game);
+  game = result.game;
+  playActionSound(action, drewCards);
   playCustomAudioEvents(game);
-  if (result.ok && game.status === "ended" && previous.status !== "ended") void playWinnerMusic(game);
+  if (game.status === "ended" && previous.status !== "ended") void playWinnerMusic(game);
+  // ── ⑤ 落点必须在 render() 之前交给物理引擎：render → bind → attachSolutionMotion 会当场消费它 ──
+  // 只有「真实牌确实留在了溶液区」才挂号：被反应吃掉的牌没有实体可以接落点，挂上去会把溶液区里
+  // 另一张同牌面的牌拽到落点上（那是更明显的错）。克隆体照样飞完、自删。
+  const ghostFormula = ghost ? cardVisual(ghost.cardId as CardId).formula : "";
+  const ghostGrounded =
+    ghost !== undefined && solutionFormulaCount(game, ghostFormula) > solutionFormulaCount(previous, ghostFormula);
+  armPlayGhost(ghostGrounded ? ghost : undefined);
+  // ── ⑥ 立刻整页重渲染：真实牌已经在溶液区里了（被 hold 藏在落点上），手牌消失、克隆体继续飞 ──
+  // 这里既不等待动画、也不冻结渲染：DOM 从这一帧起就完全真实，动画只发生在克隆体上。
   render();
+  // ── ⑦ 克隆体落地 → 放开真实牌：现身 + 随机初速度，正式交给物理引擎开始漂移 ────────────
+  await settlePlayGhost(ghost);
+}
+
+/**
+ * 出牌动画自检开关。控制台里跑一次：
+ *   localStorage.setItem("ionStormAnimDebug", "1")
+ * 之后每次出牌都会打印一行 [出牌动画]：
+ *   起飞（起点矩形 + 随机落点）/ 跳过（唯一原因）/ 撤回（动作被引擎拒绝）/ 落地并交给物理。
+ * 排查完 localStorage.removeItem("ionStormAnimDebug") 关掉。
+ */
+function playAnimDebugEnabled(): boolean {
+  try {
+    return localStorage.getItem("ionStormAnimDebug") === "1";
+  } catch {
+    return false;
+  }
+}
+
+function logPlayAnimDecision(label: string, detail: Record<string, unknown>): void {
+  if (!playAnimDebugEnabled()) return;
+  console.info(`[出牌动画] ${label}`, detail);
+}
+
+function isPlayFromHandAction(action: RulesetAction | CustomActionIntent): boolean {
+  // 自定义规则局的动作意图 type 一律是 "custom"，真正的分类在 kind 上（见 CustomLegalAction）。
+  if (isCustomLegalAction(action)) return PLAY_FROM_HAND_KINDS.includes(action.kind);
+  return PLAY_FROM_HAND_KINDS.includes((action as ActionIntent).type);
+}
+
+/** 这个出牌动作指向哪张手牌：经典局看 card，自定义局看 cardIds 的第一张。 */
+function playActionCardId(action: RulesetAction | CustomActionIntent): CardId | undefined {
+  if (isCustomLegalAction(action)) return action.cardIds[0] as CardId | undefined;
+  const intent = action as ActionIntent;
+  if (intent.type === "play-ion" || intent.type === "play-special" || intent.type === "play-function") return intent.card;
+  return undefined;
+}
+
+/**
+ * 出牌平移动画的起点，**不管这次出牌是哪条手势触发的**：
+ *   1) 玩家刚点过那张牌 → 用点牌时的快照（capturePlayOrigin，矩形 + 深拷贝）；
+ *   2) 没有点牌手势的出牌路径（例如顶栏「按 AI 建议出牌」按钮 data-act="apply-ai-suggestion"，
+ *      它直接 submit()，全程不点手牌）→ 按动作指向的牌面去手牌区**现场**拍一张快照；
+ *   3) 手牌区里按 data-card 找不到（同名堆叠 / 自定义牌实例的 id 对不上）→ 再按牌面公式认一次，
+ *      见 handCardByFormula——多这一层兜底，动画才不会因为「认不出牌」而静默不飞；
+ *   4) 点过的牌和动作指向的不是同一张（先点了 A、又用建议打 B）→ 同 2，按动作认牌。
+ * 兜底之后，「所有打出的牌」都有起点，也不再受「点牌 → 重渲染 → 元素失效」影响。
+ */
+function playOriginForAction(action: RulesetAction | CustomActionIntent): PlayOrigin | undefined {
+  const clicked = takePlayOrigin();
+  if (clicked && actionMatchesCard(action as RulesetAction, clicked.cardId as CardId)) return clicked;
+  const cardId = playActionCardId(action);
+  if (!cardId) return clicked;
+  const el =
+    document.querySelector<HTMLElement>(`.handbar [data-card="${CSS.escape(cardId)}"]`) ?? handCardByFormula(cardId);
+  return capturePlayOrigin(el) ?? clicked;
+}
+
+/** 手牌区里第一张「牌面公式和这张牌一致」的牌：data-card 认不出时的兜底。 */
+function handCardByFormula(cardId: CardId): HTMLElement | undefined {
+  const formula = cardVisual(cardId).formula;
+  const cards = Array.from(document.querySelectorAll<HTMLElement>(".handbar .card"));
+  return cards.find((card) => card.querySelector(".formula")?.innerHTML?.trim() === formula);
+}
+
+/**
+ * 出牌动画的「拦截」：决定这一次出牌要不要飞、以及从哪飞。
+ *
+ * 判定只有三条，**没有任何「会不会反应」的判断**（不读反应集合、不读溶液区张数变化、
+ * 不读可反应高亮；那套高亮逻辑在 renderHandbar 里，只负责加 class，和这里零耦合）：
+ *   1) 这是不是「打出手牌」的动作 —— 经典局 play-ion / play-special / play-function，
+ *      自定义局 play-ion / play-special / play-function / play-operation / play-combo
+ *      （见 isPlayFromHandAction）；pass / accept-draw / counter-draw / follow-function /
+ *      resolve-* / opening-* / wang-zha 不是「把手里一张牌打到溶液区」，不飞；
+ *   2) 起点拿得到（点牌快照 / 手牌区现场认牌，见 playOriginForAction）；
+ *   3) 是看得见手牌的那个人在打（翻看别人手牌、机器人代打时手牌是隐藏占位，没有起点可拍）。
+ * 三条判定任意一条不满足都只写一行自检日志，绝不抛错、绝不扣住主流程。
+ */
+function startPlayGhostFor(action: RulesetAction | CustomActionIntent): PlayGhost | undefined {
+  if (!isPlayFromHandAction(action)) return undefined;
+  const seat = visibleSeat();
+  if (!seat || seat.bot || seat.id !== activeSeat()?.id) return undefined;
+  const origin = playOriginForAction(action);
+  if (origin && ["Ban", "Reverse", "Impurity", "Acid", "Alkali", "Fade", "AddSodium"].includes(origin.cardId)) return undefined;
+  if (!origin) {
+    logPlayAnimDecision("跳过：手牌区里找不到这张牌（没有起点）", { action });
+    return undefined;
+  }
+  const ghost = startPlayGhost(origin);
+  if (!ghost) {
+    logPlayAnimDecision("跳过：溶液区尺寸为 0 或系统要求减少动态效果", { action, card: origin.cardId });
+    return undefined;
+  }
+  logPlayAnimDecision("起飞", { action, card: origin.cardId, from: ghost.from, landing: ghost.landing });
+  return ghost;
+}
+
+/**
+ * 溶液区里「牌面公式 = formula」的牌有几张。出牌前后各数一次：只有真的多了一张，
+ * 说明打出去的这张牌留在了溶液区，落点才有实体可以接（见 submit 里的 ghostGrounded）。
+ */
+function solutionFormulaCount(state: AnyGameState, formula: string): number {
+  return state.zones.solution.filter((card) => cardVisual(cardIdOf(card)).formula === formula).length;
+}
+
+/**
+ * 这次出牌的「反应目标」在屏幕上是哪个元素：
+ *   · source === "solution" → 溶液区里牌面公式和目标一致的那张离子牌；
+ *   · source === "product"  → 生成物区里 data-product-id 等于目标组 id 的那一组。
+ * 找不到（DOM 没渲染 / 自定义局目标语义不同）就返回 undefined，特效静默跳过。
+ */
+function reactionTargetElement(action: RulesetAction | CustomActionIntent): HTMLElement | undefined {
+  if (isCustomLegalAction(action) || !game) return undefined;
+  const target = targetForAction(action as ActionIntent);
+  if (!target) return undefined;
+  if (target.source === "solution") {
+    const formula = cardVisual(target.tableCard).formula;
+    const cards = Array.from(document.querySelectorAll<HTMLElement>(".solution-zone .card"));
+    return cards.find((card) => card.querySelector(".formula")?.innerHTML?.trim() === formula);
+  }
+  if (!target.productId) return undefined;
+  return document.querySelector<HTMLElement>(`.products-zone [data-product-id="${CSS.escape(target.productId)}"]`) ?? undefined;
+}
+
+function reactionTargetElements(action: RulesetAction | CustomActionIntent): HTMLElement[] {
+  if (isCustomLegalAction(action) || !game) return [];
+  const target = targetForAction(action as ActionIntent);
+  if (!target) return [];
+  if (target.source !== "solution") {
+    const element = reactionTargetElement(action);
+    return element ? [element] : [];
+  }
+  const formula = cardVisual(target.tableCard).formula;
+  const matches = Array.from(document.querySelectorAll<HTMLElement>(".solution-zone .card"))
+    .filter((card) => card.querySelector(".formula")?.innerHTML?.trim() === formula);
+  return matches.slice(0, target.tableNeeded);
+}
+
+/** 一次出牌的「待落地状态」：applyRulesetAction 的结果 + 它相对哪一份状态算出来的。 */
+type PendingReaction = {
+  next: ClientGame;
+  previous: ClientGame;
+  seatId: Parameters<typeof applyRulesetAction>[1];
+};
+
+/**
+ * 这次出牌让生成物区多了哪些**组**：按组 id 取差集。
+ * 引擎每次生成产物都会新建组（id 不同），所以 id 差集就是「这一手新出来的」；
+ * 被反应消耗掉的组 id 会消失，不会混进来。
+ */
+function newReactionProducts(next: ClientGame, previous: ClientGame): ProductGroupView[] {
+  const before = new Set((previous.zones.products ?? []).map((product) => product.id));
+  return (next.zones.products ?? []).filter((product) => !before.has(product.id));
+}
+
+/** 产物对应的受力模型：气体 → 冷光 / 上浮，其余（沉淀、微溶、惰性物质……）→ 暖金 / 下坠。 */
+function reactionProductKinds(products: readonly ProductGroupView[]): ReactionFxKind[] {
+  return products.map((product) => (product.kind === "gas" ? "gas" : "solid"));
+}
+
+/** 手牌区里这次打出去的那张**真实**牌：特效要在大约 0.65s 内先把它藏起来（状态那时还没落地）。 */
+function handCardSelectorFor(action: RulesetAction | CustomActionIntent): string | undefined {
+  const cardId = playActionCardId(action);
+  if (!cardId) return undefined;
+  return `.handbar [data-card="${CSS.escape(cardId)}"]`;
+}
+
+/** 手牌区里这次打出去的那张**真实**牌（节点本体，藏的时候优先按选择器藏，见 reaction-fx.ts）。 */
+function handCardElementFor(action: RulesetAction | CustomActionIntent): HTMLElement | undefined {
+  const cardId = playActionCardId(action);
+  if (!cardId) return undefined;
+  return document.querySelector<HTMLElement>(`.handbar [data-card="${CSS.escape(cardId)}"]`) ?? handCardByFormula(cardId);
+}
+
+/**
+ * 反应特效的「落地提交」：状态与整页渲染都在这里，由 reaction-fx.ts 在光晕结束那一刻回调一次。
+ * 两件事必须做对，否则宁可放弃这次提交：
+ *   1) 换局了（gameContextVersion 变了）就不再写：这一手属于上一局，写进去会污染新局；
+ *   2) 等待的 650ms 里状态被推进过（机器人代打 / 联机推送）→ **重新应用**这一手，
+ *      绝不拿旧快照盖掉别人的动作。
+ */
+function commitReactionGame(action: RulesetAction | CustomActionIntent, pending: PendingReaction & { version: number }): void {
+  if (gameContextVersion !== pending.version) return;
+  let next = pending.next;
+  if (game !== pending.previous) {
+    const redo = game ? applyRulesetAction(game, pending.seatId, action) : undefined;
+    if (!redo?.ok) return;
+    next = redo.game;
+  }
+  const base = game;
+  const drewCards = trackDrawAnimation(next);
+  game = next;
+  playActionSound(action, drewCards);
+  playCustomAudioEvents(game);
+  if (game.status === "ended" && base?.status !== "ended") void playWinnerMusic(game);
+  render();
+  logPlayAnimDecision("反应落地（状态与渲染推迟到光晕结束）", { action });
+}
+
+/**
+ * 反应特效（阶段一）的起点。**必须在任何状态写入 / render() 之前调用**：
+ * 目标牌、手牌克隆体、「哪些产物是旧的」三件事都只能在旧 DOM 还在的时候拍快照，
+ * 原因写在 reaction-fx.ts 的文件头上。
+ *
+ * 传了 pending（本地模式）→ 状态与渲染交给特效的 commit 回调，光晕结束才落地（严格串行）；
+ * 不传（联机模式，结果在服务端）→ 特效只做视觉，产物靠 DOM 指纹轮询找。
+ *
+ * 返回 true 表示这一颗手牌克隆体被特效接手了（它要飞向目标离子，而不是溶液区的随机落点），
+ * 调用方应当立刻 ghost.cancel() 把平移那套撤掉。
+ */
+function startReactionFxFor(
+  action: RulesetAction | CustomActionIntent,
+  ghost: PlayGhost | undefined,
+  pending?: PendingReaction,
+): boolean {
+  const target = reactionTargetElement(action);
+  if (!target) return false;
+  const targets = reactionTargetElements(action);
+  const playedCount = isCustomLegalAction(action)
+    ? action.count ?? action.instanceIds.length
+    : action.type === "play-ion" ? action.count : 1;
+  const reactionTarget = targetForAction(action as ActionIntent);
+  const usedFromHand = reactionTarget
+    ? Math.max(0, reactionTarget.playedNeeded - (reactionTarget.solutionPlayedNeeded ?? 0))
+    : playedCount;
+  const leftoverCount = Math.max(0, playedCount - usedFromHand);
+  const kinds = pending ? reactionProductKinds(newReactionProducts(pending.next, pending.previous)) : [];
+  const committed = pending ? { ...pending, version: gameContextVersion } : undefined;
+  const run = startReactionFx({
+    target,
+    targets,
+    sourceCount: usedFromHand,
+    leftoverCount,
+    leftoverTarget: document.querySelector<HTMLElement>(".solution-zone") ?? undefined,
+    productKinds: kinds,
+    source: ghost
+      ? { rect: ghost.from, node: ghost.element, hide: handCardElementFor(action), hideSelector: handCardSelectorFor(action) }
+      : undefined,
+    commit: committed ? () => commitReactionGame(action, committed) : undefined,
+  });
+  if (!run) return false;
+  logPlayAnimDecision("反应特效接手（飞向目标离子，落点动画撤销）", { action, kinds });
+  return true;
+}
+
+/**
+ * 把落点交给物理引擎。**必须在 render() 之前调用**：render → bind → attachSolutionMotion 会当场
+ * 把落点消费掉——溶液区里「牌面公式和这张牌相同」的最后一张（也就是它自己）会被藏到落点上，
+ * 等克隆体落地（见 settlePlayGhost）。
+ */
+function armPlayGhost(ghost: PlayGhost | undefined): void {
+  if (!ghost) return;
+  primeSolutionLanding(ghost.landing, cardVisual(ghost.cardId as CardId).formula, { hold: true });
+}
+
+/** 等克隆体落地：放开被 hold 住的真实牌（现身 + 随机初速度），正式交给物理引擎继续漂。 */
+async function settlePlayGhost(ghost: PlayGhost | undefined): Promise<void> {
+  if (!ghost) return;
+  const landed = await ghost.flight;
+  releaseSolutionLanding();
+  logPlayAnimDecision(landed ? "落地并交给物理" : "被兜底守卫收尾（没等到动画帧）", {
+    card: ghost.cardId,
+    landing: ghost.landing,
+  });
 }
 
 function maybeRunBot(): void {
@@ -6114,7 +5101,8 @@ function maybeRunBot(): void {
     const contextVersion = gameContextVersion;
     const gameId = game.id;
     const seatId = seat.id;
-    localBotDeadline = Date.now() + AUTOMATED_ACTION_DELAY_MS;
+    const delay = Math.max(AUTOMATED_ACTION_DELAY_MS, dealAnimationUntil - Date.now() + 120);
+    localBotDeadline = Date.now() + delay;
     renderTimer();
     localBotTimer = window.setTimeout(() => {
       localBotTimer = 0;
@@ -6132,7 +5120,7 @@ function maybeRunBot(): void {
         return;
       }
       void submit(chooseBotAction(game as GameState, seatId));
-    }, AUTOMATED_ACTION_DELAY_MS);
+    }, delay);
   }
 }
 
@@ -6140,6 +5128,8 @@ function handleCardDoubleClick(card: CardId | "all", index?: number): void {
   if (!game || card === "all") return;
   const seat = visibleSeat();
   if (!seat || seat.bot || seat.id !== activeSeat()?.id) return;
+  // 双击走的是原来的「只有一条操作就直接出牌 / 多条开操作弹窗」，顺手把可能还开着的悬浮窗收掉。
+  hideCardActionFlyout();
   if (Number.isInteger(index)) {
     selectedCard = card;
     selectedHandIndex = index ?? null;
@@ -6162,9 +5152,137 @@ function handleCardDoubleClick(card: CardId | "all", index?: number): void {
   render();
 }
 
+/**
+ * 手牌操作窗（点手牌后贴着该牌打开）。
+ * 数据源完全复用现有那套合法操作枚举，没有另写一份：
+ *   actionsForPlayer()     自定义局 enumerateRulesetActions / 经典局 enumerateActions（见函数本体）
+ *   actionMatchesCard()    只筛出「属于这一张牌」的操作，和 handleCardDoubleClick 用的是同一个
+ *   actionsForDisplay()    经典局按 AI 建议排序，保持一致
+ *   describeAction() / isAdvancedAiSuggestedAction()  文案与「AI 建议」角标
+ *   submit()               执行，等同出牌（联机走消息、本地走 applyRulesetAction）
+ * 开窗/关窗/换牌都只动上面那几个模块级变量 + 局部 DOM，绝不调用 render()。
+ */
+function toggleCardActionFlyout(anchor: HTMLElement, card: CardId): boolean {
+  if (!game) return false;
+  const index = Number(anchor.dataset.cardIndex);
+  const resolvedIndex = Number.isInteger(index) ? index : -1;
+  // 再点同一张牌 = 关闭（同名多张牌时靠 handIndex 区分）。
+  if (cardActionFlyout?.card === card && cardActionFlyout.index === resolvedIndex) {
+    hideCardActionFlyout();
+    return true;
+  }
+  cardActionFlyout = { card, index: resolvedIndex };
+  cardActionFlyoutAnchor = anchor;
+  renderCardActionFlyout();
+  return true;
+}
+
+function cardActionFlyoutSeat() {
+  const seat = visibleSeat();
+  if (!seat || seat.bot) return undefined;
+  // 只有轮到自己才枚举：local 模式下 submit() 用的是 activeSeat()，
+  // 给「看牌席位」显示按钮会把这手牌提交到别人身上。
+  return seat.id === activeSeat()?.id ? seat : undefined;
+}
+
+/** 局部重绘悬浮窗内容（不经过 render()）。 */
+function renderCardActionFlyout(): void {
+  const flyout = document.querySelector<HTMLElement>("#cardActionFlyout");
+  if (!flyout || !cardActionFlyout || !game) return;
+  const { card } = cardActionFlyout;
+  const seat = cardActionFlyoutSeat();
+  const enoughActions = enoughHand?.options.get(card) ?? [];
+  const owned = seat ? actionsForPlayer(seat.id).filter((action) => actionMatchesCard(action, card)) : [];
+  cardActionFlyoutActions = enoughHand ? enoughActions : seat ? actionsForDisplay(seat.id, owned) : [];
+  const ownerId = seat?.id;
+  flyout.innerHTML = `
+      <div class="flyout-actions">
+        ${cardActionFlyoutActions.length
+      ? cardActionFlyoutActions
+        .map(
+          (action, actionIndex) =>
+            `<button class="action-btn ${isAdvancedAiSuggestedAction(action, ownerId) ? "ai-recommended" : ""}" data-flyout-action-index="${actionIndex}">${enoughHand ? `足量：与 ${isCustomLegalAction(action) ? action.count ?? action.instanceIds.length : action.type === "resolve-enough" ? action.count : 1} 张牌反应` : `${isAdvancedAiSuggestedAction(action, ownerId) ? "<strong>AI 建议</strong>" : ""}${describeAction(action)}`}</button>`,
+        )
+        .join("")
+      : `<p class="flyout-empty">当前没有合法操作</p>`}
+    </div>`;
+  flyout.hidden = false;
+  positionCardActionFlyout();
+}
+
+/** 贴着被点的那张牌摆位：水平以牌心对齐，靠边就夹住不溢出；上方放不下就翻到牌的下方。 */
+function positionCardActionFlyout(): void {
+  const flyout = document.querySelector<HTMLElement>("#cardActionFlyout");
+  const anchor = cardActionFlyoutAnchor;
+  if (!flyout || flyout.hidden || !anchor || !anchor.isConnected) return;
+  const anchorRect = anchor.getBoundingClientRect();
+  const flyoutRect = flyout.getBoundingClientRect();
+  const margin = 10;
+  const gap = 10;
+  const centerX = anchorRect.left + anchorRect.width / 2;
+  const left = Math.min(
+    window.innerWidth - flyoutRect.width - margin,
+    Math.max(margin, centerX - flyoutRect.width / 2),
+  );
+  const fitsAbove = anchorRect.top >= flyoutRect.height + gap + margin;
+  const vertical = fitsAbove ? anchorRect.top - flyoutRect.height - gap : anchorRect.bottom + gap;
+  const top = Math.max(margin, Math.min(window.innerHeight - flyoutRect.height - margin, vertical));
+  const shell = flyout.offsetParent?.getBoundingClientRect();
+  flyout.style.left = `${Math.round(left - (shell?.left ?? 0))}px`;
+  flyout.style.top = `${Math.round(top - (shell?.top ?? 0))}px`;
+  flyout.classList.toggle("flip", !fitsAbove);
+  // 小尖角对准牌心；窗子被屏幕边缘夹紧时会偏，所以夹在窗内两侧各留 14px 的位置。
+  const arrowX = Math.min(flyoutRect.width - 14, Math.max(14, centerX - left));
+  flyout.style.setProperty("--arrow-x", `${Math.round(arrowX)}px`);
+}
+
+function hideCardActionFlyout(): void {
+  cardActionFlyout = null;
+  cardActionFlyoutAnchor = null;
+  cardActionFlyoutActions = [];
+  const flyout = document.querySelector<HTMLElement>("#cardActionFlyout");
+  if (!flyout) return;
+  flyout.hidden = true;
+  flyout.classList.remove("flip");
+  flyout.innerHTML = "";
+}
+
+function bindCardActionFlyout(): void {
+  // 容器是模板里的空壳，每次 render() 都是新节点，所以这条委托监听跟着 render 重绑不会重复。
+  const flyout = document.querySelector<HTMLElement>("#cardActionFlyout");
+  flyout?.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-flyout-action-index]") : null;
+    if (!target || !cardActionFlyout) return;
+    const action = cardActionFlyoutActions[Number(target.dataset.flyoutActionIndex)];
+    if (!action) return;
+    // 先关窗再提交：submit() 在联机分支里不会走 render()，不先关的话窗子会留在原地。
+    hideCardActionFlyout();
+    void submit(action);
+  });
+  if (cardActionFlyoutBound) return;
+  cardActionFlyoutBound = true;
+  // 点窗外关闭。用 pointerdown（触屏等效）而不是 click，免得和牌自己的 click 抢先后。
+  // 再次点同一张牌放行给牌自己的 click（toggle 里已处理「再点一次关闭」），否则会先关后开、闪一下。
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!cardActionFlyout) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("#cardActionFlyout")) return;
+      if (target && cardActionFlyoutAnchor && target.closest("[data-card]") === cardActionFlyoutAnchor) return;
+      hideCardActionFlyout();
+    },
+    true,
+  );
+  // 页面任何一处滚动（含手牌区自己那条纵向滚动条）或视口尺寸变化后，重新贴回那张牌。
+  // scroll 不冒泡，只能在捕获阶段听。
+  document.addEventListener("scroll", () => positionCardActionFlyout(), true);
+  window.addEventListener("resize", () => positionCardActionFlyout());
+}
+
 function renderTimer(): void {
   window.clearInterval(timerInterval);
-  const el = document.querySelector<HTMLDivElement>("#timer");
+  const el = document.querySelector<HTMLElement>("#timer");
   if (!el) return;
   if (mode === "local") {
     const tickLocal = () => {
@@ -6221,14 +5339,31 @@ function visibleSeat() {
     return game.players.find((p) => p.id === watchedSeatId) ?? game.players.find((p) => p.id === game?.winnerId) ?? game.players[0];
   }
   if (mode === "online") {
-    const active = activeSeat();
-    return game.players.find((p) => p.id === selfId && !p.bot) ?? active;
+    return game.players.find((p) => p.id === selfId && !p.bot);
   }
-  return activeSeat();
+  const active = activeSeat();
+  return active?.bot ? game.players.find((p) => !p.bot) : active;
+}
+
+function syncEnoughHand(): typeof enoughHand {
+  const choice = game?.pendingChoice;
+  if (!game || game.status !== "playing" || !choice || choice.kind === "impurity-reaction" || choice.playerId !== visibleSeat()?.id) return;
+  const options = new Map<CardId, RulesetAction[]>();
+  for (const action of actionsForPlayer(choice.playerId)) {
+    const card = isCustomLegalAction(action) ? action.kind === "choice" && action.cardIds[0] : action.type === "resolve-enough" && action.card;
+    if (!card) continue;
+    const actions = options.get(card) ?? [];
+    actions.push(action);
+    options.set(card, actions);
+  }
+  if (!options.size) return;
+  const key = `${game.id}:${game.revision}:${choice.playerId}`;
+  return enoughHand?.key === key ? { ...enoughHand, options } : { key, options, index: 0 };
 }
 
 function syncDrawModal(): void {
-  if ((!game?.pendingDraw && !game?.pendingChoice) || game.status !== "playing") {
+  enoughHand = syncEnoughHand();
+  if (enoughHand || (!game?.pendingDraw && !game?.pendingChoice) || game.status !== "playing") {
     if (modal?.kind === "actions" && modal.drawPrompt) {
       modal = null;
       clearModalActionSubmissionTimer();
@@ -6327,17 +5462,27 @@ function resetModalActionSubmission(): void {
 function trackDrawAnimation(nextGame: ClientGame): boolean {
   const previous = game;
   const opening = !previous || previous.id !== nextGame.id;
+  // 开局换牌的弃牌和补牌都不是出牌，不触发牌面效果或飞牌。
+  if (!opening && (previous.revision === nextGame.revision || previous.status === "opening-exchange")) return false;
+  if (opening) {
+    resetRemovalFx();
+    resetTableFx();
+  } else {
+    trackTableFx(previous, nextGame);
+  }
   const seats = new Set<string>();
   const counts = new Map<string, number>();
   for (const nextPlayer of nextGame.players) {
     const before = previous?.players.find((player) => player.id === nextPlayer.id);
-    const drawn = opening ? nextPlayer.hand.length : before ? nextPlayer.hand.length - before.hand.length : 0;
+    const gain = before ? nextPlayer.hand.length - before.hand.length : 0;
+    const drawn = opening ? nextPlayer.hand.length : nextGame.tableFx?.draws?.[nextPlayer.seat] ?? (nextGame.tableFx?.revealed ? 0 : gain);
     if (drawn > 0) {
       seats.add(nextPlayer.id);
       counts.set(nextPlayer.id, drawn);
     }
   }
-  if (seats.size > 0) startDealAnimation(nextGame, opening, seats, counts);
+  const origins = opening ? undefined : trackRemovalFx(previous, nextGame, counts);
+  if (seats.size > 0) startDealAnimation(nextGame, opening, seats, counts, origins);
   return seats.size > 0;
 }
 
@@ -6422,23 +5567,29 @@ function startDealAnimation(
   opening = false,
   seats = new Set(nextGame.players.map((player) => player.id)),
   counts = new Map(nextGame.players.map((player) => [player.id, player.hand.length] as const)),
+  origins?: Map<string, RemovalOrigin>,
 ): void {
   if (dealAnimationTimer) window.clearTimeout(dealAnimationTimer);
   const contextVersion = gameContextVersion;
   const gameId = nextGame.id;
   animatedSeatIds = seats;
   animatedDrawCounts = new Map(counts);
-  const duration = opening ? 3000 : 1400;
-  dealAnimationUntil = Date.now() + duration;
-  landingAnimationUntil = Date.now() + 760;
   const now = Date.now();
+  const duration = opening ? 3000 : DRAW_FLIGHT_MS + flightDelay(Math.max(1, ...counts.values()) - 1);
+  const earliestStart = Math.max(drawReadyAt(), now + (previewZones() ? REVEAL_MS : 0));
+  const latestStart = Math.max(earliestStart, ...Array.from(origins?.values() ?? [], (origin) => origin.readyAt));
+  const self = opening ? undefined : selfSeatOf(nextGame.players);
+  dealAnimationUntil = latestStart + duration;
+  landingAnimationUntil = latestStart + 760;
   drawAnimations.push(
     ...[...seats].map((seatId) => ({
       id: `${seatId}:${now}:${Math.random().toString(36).slice(2, 7)}`,
+      handIds: self?.id === seatId && "hand" in self ? self.hand.map(cardIdOf) : undefined,
       seatId,
       count: counts.get(seatId) ?? 1,
       opening,
-      startedAt: now,
+      origin: origins?.get(seatId),
+      startedAt: Math.max(earliestStart, origins?.get(seatId)?.readyAt ?? 0),
       duration,
     })),
   );
@@ -6447,10 +5598,10 @@ function startDealAnimation(
     if (contextVersion === gameContextVersion && game?.id === gameId && Date.now() >= dealAnimationUntil) {
       animatedSeatIds.clear();
       animatedDrawCounts.clear();
-      drawAnimations = drawAnimations.filter((animation) => Date.now() - animation.startedAt < animation.duration + 120);
+      drawAnimations = drawAnimations.filter((animation) => Date.now() - animation.startedAt < animation.duration);
       render();
     }
-  }, duration + 40);
+  }, dealAnimationUntil - now + 40);
 }
 
 function isSeatAnimating(playerId: string): boolean {
@@ -6465,6 +5616,56 @@ function actionsForPlayer(playerId: string): RulesetAction[] {
   if (!game) return [];
   if (isCustomGame(game)) return enumerateRulesetActions(game, playerId);
   return uniqueActions(enumerateActions(game as GameState, playerId));
+}
+
+/**
+ * 手牌「可反应」高亮的开关，存在 localStorage.ionStormLegalHighlight。
+ * 没写过（或空串）按「开」处理，新特性默认生效；只有明确存成 "0" / "false" / "off" 才整块跳过。
+ * 关掉时 reactiveHandCards 根本不会被调用，连合法操作枚举都省掉。
+ */
+function legalHighlightEnabled(): boolean {
+  const raw = (localStorage.getItem("ionStormLegalHighlight") ?? "").trim().toLowerCase();
+  return raw !== "0" && raw !== "false" && raw !== "off";
+}
+
+/**
+ * 一条合法操作算不算「与场上溶液区 / 生成物区发生反应」。
+ * 经典局和自定义局用的是同一套标记：枚举时只有 findReactionTargets / findCustomReactionTargets
+ * 真的找到了反应组合，才会生成带 targetId 的 play-ion 动作；而不带 targetId 的 play-ion
+ * 只在「一个反应目标都没有」时才补出来（两个引擎都是 `if (targets.length === 0)` 才 push），
+ * 所以「有 targetId」严格等价于「打出去会和场上的离子/生成物反应」。
+ * 其它动作一律不算：play-special / play-function / follow-function / counter-draw 不消耗溶液区，
+ * wang-zha 只是弃 Acid+Alkali 去挡摸牌（engine 里走 resolveAddSodium），也不碰溶液区。
+ */
+function reactionCardIds(action: RulesetAction): CardId[] {
+  if (isCustomLegalAction(action)) return action.kind === "play-ion" && action.targetId ? action.cardIds : [];
+  return action.type === "play-ion" && action.targetId ? [action.card] : [];
+}
+
+/**
+ * 当前手上有哪些牌打出去会和溶液区 / 生成物区反应——只有这些牌加高亮。
+ * 数据源仍是现成的合法操作枚举（actionsForPlayer），只是从「所有合法操作」收窄成
+ * 「带反应目标的出离子牌」；不是自己回合时枚举为空，天然不会高亮。
+ * 按 game 对象缓存：每次 render 都会问一次，但同一份局面只算一次（自定义规则的枚举代价不低）。
+ */
+const reactiveCardsCache = new WeakMap<object, Map<string, Set<CardId>>>();
+function reactiveHandCards(playerId: string, hand: readonly (CardId | CardInstance)[]): Set<CardId> {
+  if (!game || game.status !== "playing") return new Set<CardId>();
+  let byPlayer = reactiveCardsCache.get(game);
+  if (!byPlayer) {
+    byPlayer = new Map<string, Set<CardId>>();
+    reactiveCardsCache.set(game, byPlayer);
+  }
+  const cached = byPlayer.get(playerId);
+  if (cached) return cached;
+  const inHand = new Set<CardId>();
+  for (const entry of hand) inHand.add(cardIdOf(entry));
+  const reactive = new Set<CardId>();
+  for (const action of actionsForPlayer(playerId)) {
+    for (const id of reactionCardIds(action)) if (inHand.has(id)) reactive.add(id);
+  }
+  byPlayer.set(playerId, reactive);
+  return reactive;
 }
 
 function renderAdvancedAiButton(): string {
@@ -6505,6 +5706,24 @@ function isAdvancedAiSuggestedAction(action: RulesetAction, playerId?: string): 
   if (isCustomLegalAction(action)) return false;
   const suggested = playerId ? currentAdvancedAiAction(playerId) : undefined;
   return Boolean(suggested && actionKey(suggested) === actionKey(action));
+}
+
+/**
+ * AI 建议要标成紫色的「牌」。
+ * 右侧合法操作栏下线、改成点牌弹悬浮窗之后，建议本身只体现在悬浮窗的操作按钮上；
+ * 这个函数只做「被推荐的那个操作指向哪张手牌」的反查，交给 renderCard / renderHandStack 加紫色边缘。
+ * 数据源和悬浮窗、弹窗完全一致：advancedAiDecisionPlayer() 决定给谁建议、
+ * currentAdvancedAiAction() 取已算好的建议（内部照旧校验 enabled / complete / gameId / revision / playerId）、
+ * actionMatchesCard() 做「操作 → 牌」的现成映射。不碰 Worker，也不重算任何东西。
+ * 建议不指向具体牌时（accept-draw 摸牌、opening-double 加倍之类）返回空串：
+ * 那种情况手牌不做任何标记，只在悬浮窗里用紫色按钮提示。
+ */
+function aiSuggestedCardClass(card: CardId): string {
+  const seat = advancedAiDecisionPlayer();
+  if (!seat) return "";
+  const suggested = currentAdvancedAiAction(seat.id);
+  if (!suggested) return "";
+  return actionMatchesCard(suggested, card) ? "ai-suggested" : "";
 }
 
 function currentAdvancedAiAction(playerId: string): ActionIntent | undefined {
@@ -6720,7 +5939,7 @@ function actionMatchesCard(action: RulesetAction, card: CardId | "all"): boolean
   if (card === "all") return true;
   if (isCustomLegalAction(action)) return action.cardIds.includes(card);
   if (action.type === "play-ion" || action.type === "play-special" || action.type === "play-function") return action.card === card;
-  if (action.type === "follow-function") return action.card === card;
+  if (action.type === "follow-function" || action.type === "resolve-enough") return action.card === card;
   if (action.type === "counter-draw") return action.method === "AddSodium" ? card === "AddSodium" : card === "Acid" || card === "Alkali";
   return action.type === "wang-zha" && (card === "Acid" || card === "Alkali");
 }
@@ -6902,77 +6121,10 @@ function productTitleHtml(product: ClientGame["zones"]["products"][number]): str
   return `${compoundFormulaFromCards(cards)} (${productKindName(product.kind)})`;
 }
 
-function productKindName(kind: string): string {
-  return ({ solid: "沉淀", gas: "气体", weak: "弱电解质", nonexistent: "不存在物", micro: "微溶物", special: "特殊物质" } as Record<string, string>)[kind] ?? "生成物";
-}
-
-function cardDisplayName(card: CardId): string {
-  const customDef = customRulesOf(game)?.cards[card];
-  if (customDef) return customDef.displayName;
-  return LABELS[card] ?? card;
-}
-
-function formulaHtml(card: CardId): string {
-  const customDef = customRulesOf(game)?.cards[card];
-  if (customDef) return escapeHtml(customDef.displayName);
-  return FORMULA_HTML[card] ?? escapeHtml(LABELS[card] ?? card);
-}
-
-function coloredIonStyle(card: CardId): string {
-  const color = (
-    {
-      "Fe^{2+}": "#5F8A62",
-      "Fe^{3+}": "#A64B2A",
-      "Cu^{2+}": "#1677B8",
-    } as Record<CardId, string>
-  )[card];
-  return color ? ` style="color:${color}"` : "";
-}
-
-function compoundFormulaFromCards(cards: CardId[]): string {
-  const entries = Object.entries(
-    cards.reduce<Record<CardId, number>>((acc, card) => {
-      acc[card] = (acc[card] ?? 0) + 1;
-      return acc;
-    }, {}),
-  ).map(([card, count]) => ({ card, count }));
-  return compoundFormulaHtml(entries);
-}
-
-function formatIonTerm(count: number, card: CardId): string {
-  return count > 1 ? `${count} x ${formulaHtml(card)}` : formulaHtml(card);
-}
-
-function formatIonList(cards: CardId[]): string {
-  const counts = cards.reduce<Record<CardId, number>>((acc, card) => {
-    acc[card] = (acc[card] ?? 0) + 1;
-    return acc;
-  }, {});
-  return Object.entries(counts).map(([card, count]) => formatIonTerm(count, card)).join(" + ");
-}
-
-function removeCardsForDisplay(cards: CardId[], card: CardId, count: number): void {
-  for (let i = 0; i < count; i++) {
-    const index = cards.indexOf(card);
-    if (index >= 0) cards.splice(index, 1);
-  }
-}
-
-function kindName(kind?: string): string {
-  return ({ cation: "阳离子", anion: "阴离子", function: "操作牌", special: "特殊物质" } as Record<string, string>)[kind ?? ""] ?? "卡牌";
-}
-
-function roleLabel(role: UserRole): string {
-  return (
-    {
-      "super-admin": "超级管理员",
-      "admin-advanced": "管理员+高级用户",
-      admin: "管理员",
-      advanced: "高级用户",
-      normal: "普通用户",
-    } as Record<UserRole, string>
-  )[role];
-}
+// productKindName / cardDisplayName / formulaHtml / coloredIonStyle / compoundFormulaFromCards /
+// formatIonTerm / formatIonList / removeCardsForDisplay / kindName / roleLabel 已搬到 format.ts
+// （S0 地基）。其中四个需要「当前对局的自定义规则」的函数改成走 context 的 getBridge().customRules()，
+// 与原来直接读 customRulesOf(game) 完全等价。
 
 async function refreshAuth(): Promise<void> {
   if (!authToken) return;
@@ -6986,21 +6138,29 @@ async function refreshAuth(): Promise<void> {
     }
     if (!currentUser?.advancedAiAccess) resetAdvancedAiState();
     if (currentUser) await refreshRequestNotifications();
-  } catch {
-    authToken = "";
-    currentUser = undefined;
-    localStorage.removeItem("ionStormAuthToken");
+  } catch (error) {
+    // 只有服务端明确否认这个 token（401/403）才清 session。后端没起来、代理 502、网络抖动一律保留
+    // token，否则刷新一次就被静默登出——设置弹窗会只剩「常规设置」一个页签，看着像权限判定写错了。
+    // 服务端 401/403 都是 res.status(...).json({ error })，所以正常路径一定带得到 status。
+    const status = (error as { status?: number }).status;
+    if (status === 401 || status === 403) {
+      authToken = "";
+      currentUser = undefined;
+      localStorage.removeItem("ionStormAuthToken");
+    } else {
+      toast("登录态校验失败，请确认后端已启动后刷新页面");
+    }
   }
   if (!currentUser && roomCodeFromLocation()) {
     modal = { kind: "auth", mode: "login", username: "", error: "请先登录后加入联机房间" };
     render();
     return;
   }
-  if (currentUser && location.pathname === "/user") await loadUsersPage();
-  else if (currentUser && location.pathname === "/invite") await loadInvitePage();
-  else if (currentUser && location.pathname === "/activation") await loadActivationPage();
-  else if (currentUser && location.pathname === "/ticket") await loadTicketPage();
-  else if (currentUser && location.pathname === "/leaderboard") await loadLeaderboard();
+  // /invite 与 /activation 已经是弹窗：老书签 / 历史记录停在这两个地址时，按原语义把弹窗开出来
+  // （open*Management 会顺带把地址 replaceState 回主界面），和下面 /leaderboard 那行一个路子。
+  if (currentUser && location.pathname === "/invite") await openInviteManagement();
+  else if (currentUser && location.pathname === "/activation") await openActivationManagement();
+  else if (currentUser && location.pathname === "/leaderboard") await openLeaderboard();
   else {
     render();
     await joinRoomFromLocation();
@@ -7033,24 +6193,16 @@ async function submitAuth(): Promise<void> {
     localStorage.setItem("ionStormGuestOk", "1");
     await refreshRequestNotifications();
     modal = null;
-    if (location.pathname === "/user") {
-      await loadUsersPage();
-      return;
-    }
     if (location.pathname === "/invite") {
-      await loadInvitePage();
+      await openInviteManagement();
       return;
     }
     if (location.pathname === "/activation") {
-      await loadActivationPage();
-      return;
-    }
-    if (location.pathname === "/ticket") {
-      await loadTicketPage();
+      await openActivationManagement();
       return;
     }
     if (location.pathname === "/leaderboard") {
-      await loadLeaderboard();
+      await openLeaderboard();
       return;
     }
     render();
@@ -7072,6 +6224,8 @@ async function logout(): Promise<void> {
   resetAdvancedAiState();
   requestSeenThrough = 0;
   accountMenuOpen = false;
+  topMenuOpen = false;
+  statusMenuOpen = false;
   dialog = null;
   localStorage.removeItem("ionStormAuthToken");
   const wasOnline = mode === "online";
@@ -7091,7 +6245,12 @@ async function openLeaderboard(): Promise<void> {
     render();
     return;
   }
-  if (location.pathname !== "/leaderboard") history.pushState({}, "", "/leaderboard");
+  // 排行榜改成弹窗后不再占一个路由。老书签 / 浏览器历史停在 /leaderboard 时，把地址收回主界面：
+  // 用 replaceState 而不是 pushState —— push 会让「后退」再退回到 /leaderboard，形成来回跳。
+  if (location.pathname === "/leaderboard") history.replaceState({}, "", "/");
+  modal = { kind: "leaderboard" };
+  // loadLeaderboard 末尾会 render() 一次，所以这里刻意不先 render：只渲染一次，
+  // #app.modal-entering 才不会被第二次渲染清掉（否则入场动画等于没播）。
   await loadLeaderboard();
 }
 
@@ -7106,14 +6265,31 @@ async function loadLeaderboard(): Promise<void> {
   render();
 }
 
-async function openUserManagement(): Promise<void> {
-  if (!currentUser) {
-    modal = { kind: "auth", mode: "login", username: "" };
-    render();
+/**
+ * 打开综合设置弹窗。旧的 /user 与 /ticket 独立页面已废除：
+ * 这两个入口不再 pushState，而是切到弹窗里对应的页签。
+ */
+async function openSettingsModal(tab: SettingsTab = "general"): Promise<void> {
+  accountMenuOpen = false;
+  topMenuOpen = false;
+  statusMenuOpen = false;
+  modal = { kind: "settings" };
+  await setSettingsTab(tab);
+}
+
+/** 切换设置弹窗页签；需要远端数据的页签顺手拉一次。 */
+async function setSettingsTab(tab: SettingsTab): Promise<void> {
+  currentSettingsTab = tab;
+  // loadUsersPage / loadTicketPage 内部自己会 render()，所以这两条分支不需要再渲染一次。
+  if (tab === "users" && currentUser) {
+    await loadUsersPage();
     return;
   }
-  if (location.pathname !== "/user") history.pushState({}, "", "/user");
-  await loadUsersPage();
+  if (tab === "tickets" && currentUser) {
+    await loadTicketPage();
+    return;
+  }
+  render();
 }
 
 async function loadUsersPage(): Promise<void> {
@@ -7134,54 +6310,68 @@ async function openInviteManagement(): Promise<void> {
     render();
     return;
   }
-  if (location.pathname !== "/invite") history.pushState({}, "", "/invite");
-  await loadInvitePage();
+  // 邀请码改成弹窗后不再占一个路由（原来这里 pushState 到 /invite，再由 render() 开头的短路分支
+  // 走页面骨架）。老书签 / 浏览器历史停在 /invite 时把地址收回主界面：用 replaceState 而不是
+  // pushState —— push 会让「后退」再退回到 /invite，形成来回跳。和 openLeaderboard 是同一套做法。
+  if (location.pathname === "/invite") history.replaceState({}, "", "/");
+  // 这一屏是覆盖掉「设置」弹窗打开的（入口在设置 → 用户管理的工具条里），所以记下来路：
+  // 关闭时退回设置弹窗，不然会一路退到主界面。深链 /invite 进来时 modal 不是设置弹窗，照旧退到主界面。
+  modal = { kind: "invite", fromSettings: modal?.kind === "settings" };
+  // loadInvitations 末尾会 render() 一次，所以这里刻意不先 render：只渲染一次，
+  // #app.modal-entering 才不会被第二次渲染清掉（否则入场动画等于没播）。
+  await loadInvitations();
 }
 
-async function loadInvitePage(): Promise<void> {
+async function loadInvitations(): Promise<void> {
   try {
     const data = await httpGet("/api/invitations");
     invitations = data.invitations ?? [];
-    invitePageError = "";
+    inviteModalError = "";
   } catch (error) {
     invitations = [];
-    invitePageError = error instanceof Error ? error.message : "加载失败";
+    inviteModalError = error instanceof Error ? error.message : "加载失败";
   }
   render();
 }
 
 async function openActivationManagement(): Promise<void> {
+  // 同 openInviteManagement：不再 pushState，老书签先把地址收回主界面。
+  if (location.pathname === "/activation") history.replaceState({}, "", "/");
   if (!currentUser?.superAdmin) {
     toast("只有超级管理员可以访问激活码管理");
+    // 这里原来直接 return：从「用户管理」工具条点进来时设置弹窗还开着，不渲染也无所谓。
+    // 但 /activation 深链也会走到这，不渲染会留下一片空白（旧代码靠 loadActivationCodes 末尾的 render 兜底）。
+    render();
     return;
   }
-  history.pushState({}, "", "/activation");
-  await loadActivationPage();
+  // 和 openInviteManagement 一样：从「设置 → 用户管理」工具条进来的要记住来路，关闭时退回设置弹窗。
+  modal = { kind: "activation", fromSettings: modal?.kind === "settings" };
+  await loadActivationCodes();
 }
 
-async function loadActivationPage(): Promise<void> {
+async function loadActivationCodes(): Promise<void> {
   try {
     const [data, userData] = await Promise.all([httpGet("/api/activations"), httpGet("/api/users").catch(() => undefined)]);
     activationCodes = data.activations ?? [];
     activationRegisteredUserCount = Number(data.registeredUserCount ?? 0);
-    activationPageError = "";
+    activationModalError = "";
     if (userData?.users) managedUsers = userData.users;
   } catch (error) {
     activationCodes = [];
     activationRegisteredUserCount = 0;
-    activationPageError = error instanceof Error ? error.message : "加载失败";
+    activationModalError = error instanceof Error ? error.message : "加载失败";
   }
   render();
 }
 
+/** 保留这个入口供申请通知里的「查看工单」使用：不再跳 /ticket，改为打开设置弹窗的工单页签。 */
 async function openTicketManagement(): Promise<void> {
   if (!currentUser) {
     modal = { kind: "auth", mode: "login", username: "" };
     render();
     return;
   }
-  history.pushState({}, "", "/ticket");
-  await loadTicketPage();
+  await openSettingsModal("tickets");
 }
 
 async function loadTicketPage(): Promise<void> {
@@ -7351,11 +6541,18 @@ async function saveTaxSettingsFromDialog(): Promise<void> {
 
 async function saveUserFromDialog(userId: string): Promise<void> {
   if (!userId) return;
-  const original = managedUsers.find((user) => user.id === userId);
+  // 个人中心改自己的资料时 managedUsers 可能还是空的（普通用户看不到「用户管理」页签，不会去拉 /api/users），
+  // 所以退回到 currentUser——它本来就带着同样的字段。
+  const original = managedUsers.find((user) => user.id === userId) ?? (currentUser?.id === userId ? currentUser : undefined);
   if (!original) return;
   const patch: Record<string, unknown> = {};
-  const nickname = inputValue("editNickname");
-  const password = inputValue("editPassword");
+  // 「编辑用户」（管理员，renderEditUserDialog）和「编辑个人资料」（本人，renderProfileDialog）
+  // 共用这一条保存路径，两个弹窗的字段集刻意不重叠。昵称 / 新密码只存在于个人资料弹窗里，
+  // 所以这里用「元素在不在」来决定写不写：拿不到元素就跳过，管理员从「编辑用户」保存时
+  // patch 里永远不会出现 nickname / password（改不动别人的昵称和密码），普通用户从
+  // 「编辑个人资料」保存时也不会出现积分 / 权限 / 身份这些超管字段。
+  const nickname = (document.getElementById("editNickname") as HTMLInputElement | null)?.value;
+  const password = (document.getElementById("editPassword") as HTMLInputElement | null)?.value;
   const title = inputValue("editTitle");
   const nicknameColor = inputValue("editNicknameColor");
   const points = inputValue("editPoints");
@@ -7637,7 +6834,7 @@ async function saveInviteFromDialog(existingCode?: string): Promise<void> {
     };
     await httpPost("/api/invitations", invitation);
     dialog = null;
-    await loadInvitePage();
+    await loadInvitations();
   } catch (error) {
     setDialogError(error instanceof Error ? error.message : "邀请码保存失败");
     render();
@@ -7696,7 +6893,7 @@ async function saveActivationFromDialog(existingCode?: string): Promise<void> {
     };
     await httpPost("/api/activations", activation);
     dialog = null;
-    await loadActivationPage();
+    await loadActivationCodes();
   } catch (error) {
     setDialogError(error instanceof Error ? error.message : "激活码保存失败");
     render();
@@ -7733,7 +6930,8 @@ async function savePointDistributionFromDialog(existingCode?: string): Promise<v
     });
     dialog = null;
     toast("激活码红包已保存");
-    if (location.pathname === "/activation") await loadActivationPage();
+    // 同上：激活码管理已经是弹窗，判据换成「当前开着的是不是激活码弹窗」。
+    if (modal?.kind === "activation") await loadActivationCodes();
     else render();
   } catch (error) {
     setDialogError(error instanceof Error ? error.message : "激活码红包保存失败");
@@ -7807,8 +7005,8 @@ async function deleteManagedCode(kind: "invite" | "activation", code: string): P
   try {
     await httpDelete(`/api/${kind === "invite" ? "invitations" : "activations"}/${encodeURIComponent(code)}`);
     dialog = null;
-    if (kind === "invite") await loadInvitePage();
-    else await loadActivationPage();
+    if (kind === "invite") await loadInvitations();
+    else await loadActivationCodes();
   } catch (error) {
     setDialogError(error instanceof Error ? error.message : "删除失败");
     render();
@@ -7928,7 +7126,8 @@ async function executeProtectedAction(): Promise<void> {
     }
     passwordConfirm = null;
     dialog = null;
-    if (location.pathname === "/user") await loadUsersPage();
+    // 原判断是 location.pathname === "/user"；该路由已废除，改为「设置弹窗停在用户管理页签时刷新表格」。
+    if (modal?.kind === "settings" && currentSettingsTab === "users") await loadUsersPage();
     else render();
     if (action.kind === "upload-music") toast("胜利音乐已上传");
     if (action.kind === "delete-music") toast("胜利音乐已删除");
@@ -8260,23 +7459,6 @@ function authUsernameValue(): string {
   return ((document.querySelector("#authUsername") as HTMLInputElement | null)?.value ?? "").trim();
 }
 
-function fieldValue(row: HTMLElement, field: string): string | undefined {
-  const input = row.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-user-field="${field}"]`);
-  return input?.value;
-}
-
-function inputValue(id: string): string | undefined {
-  return (document.getElementById(id) as HTMLInputElement | null)?.value;
-}
-
-function selectValue(id: string): string | undefined {
-  return (document.getElementById(id) as HTMLSelectElement | null)?.value;
-}
-
-function textAreaValue(id: string): string | undefined {
-  return (document.getElementById(id) as HTMLTextAreaElement | null)?.value;
-}
-
 function setDialogError(error: string): void {
   if (!dialog) return;
   dialog = { ...dialog, error } as DialogState;
@@ -8378,90 +7560,12 @@ function duelLimitInput(prefix: string, partial: boolean): DuelLimitRule | undef
   return { period, count };
 }
 
-function expirySummary(user: PublicUser): string {
-  const parts = [
-    user.adminPermanent ? "管理员永久" : user.adminExpiresAt ? `管理员至 ${formatDate(Date.parse(user.adminExpiresAt))}` : "",
-    user.advancedPermanent ? "高级永久" : user.advancedExpiresAt ? `高级至 ${formatDate(Date.parse(user.advancedExpiresAt))}` : "",
-    user.disabledUntil ? `禁用至 ${formatDate(Date.parse(user.disabledUntil))}` : "",
-    user.leaderboardHiddenUntil ? `排行榜隐藏至 ${formatDate(Date.parse(user.leaderboardHiddenUntil))}` : "",
-    user.permissionOverride ? (user.permissionOverridePermanent ?? true) ? "权限覆盖永久" : user.permissionOverrideExpiresAt ? `权限覆盖至 ${formatDate(Date.parse(user.permissionOverrideExpiresAt))}` : "" : "",
-    user.customModeLimitOverride ? (user.customModeLimitOverridePermanent ?? true) ? "自定义模式额度永久" : user.customModeLimitOverrideExpiresAt ? `自定义模式额度至 ${formatDate(Date.parse(user.customModeLimitOverrideExpiresAt))}` : "" : "",
-  ].filter(Boolean);
-  return parts.join(" / ");
-}
-
 function managedUsersTotalPoints(): number {
-  return managedUsers.reduce((sum, user) => sum + user.points, 0);
+  return usersTotalPoints(managedUsers);
 }
 
 function sortedManagedUsersForLeaderboard(): PublicUser[] {
-  return [...managedUsers].sort(
-    (left, right) =>
-      right.points - left.points ||
-      winRateFromUser(right) - winRateFromUser(left) ||
-      right.gamesPlayed - left.gamesPlayed ||
-      rolePriority(right.role) - rolePriority(left.role) ||
-      left.createdAt - right.createdAt ||
-      left.username.localeCompare(right.username, "zh-Hans-CN") ||
-      left.id.localeCompare(right.id),
-  );
-}
-
-function winRateFromUser(user: Pick<PublicUser, "gamesWon" | "gamesPlayed">): number {
-  return user.gamesPlayed > 0 ? user.gamesWon / user.gamesPlayed : 0;
-}
-
-function rolePriority(role: UserRole): number {
-  return { "super-admin": 5, "admin-advanced": 4, admin: 3, advanced: 2, normal: 1 }[role];
-}
-
-function formatAverage(value: number): string {
-  if (!Number.isFinite(value)) return "0";
-  return Number.isInteger(value) ? String(value) : value.toFixed(2);
-}
-
-function formatSignedInteger(value: number): string {
-  const clean = Number.isFinite(value) ? Math.trunc(value) : 0;
-  return clean > 0 ? `+${clean}` : String(clean);
-}
-
-function pointDeltaClass(value: number): string {
-  const clean = Number.isFinite(value) ? Math.trunc(value) : 0;
-  if (clean > 0) return "point-delta-positive";
-  if (clean < 0) return "point-delta-negative";
-  return "point-delta-zero";
-}
-
-function formatDate(value: number): string {
-  if (!Number.isFinite(value)) return "";
-  const date = new Date(value);
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
-function formatWinRate(rate: number): string {
-  const percent = Math.max(0, Math.min(1, Number.isFinite(rate) ? rate : 0)) * 100;
-  return `${percent.toFixed(2).replace(/\.?0+$/, "")}%`;
-}
-
-function pad2(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-function roleOptions(selected: UserRole, includeSuperAdmin: boolean): string {
-  const roles: UserRole[] = includeSuperAdmin ? ["normal", "advanced", "admin", "admin-advanced", "super-admin"] : ["normal", "advanced", "admin", "admin-advanced"];
-  return roles.map((role) => `<option value="${role}" ${role === selected ? "selected" : ""}>${escapeHtml(roleLabel(role))}</option>`).join("");
-}
-
-function isAdminUser(user?: PublicUser): boolean {
-  return Boolean(user && (user.role === "admin" || user.role === "admin-advanced" || user.role === "super-admin"));
-}
-
-function winMusicControlAccess(user: PublicUser, self?: PublicUser): { canManage: boolean; canDownload: boolean; canPlay: boolean } {
-  return {
-    canManage: Boolean(self && user.hasAdvancedPerk && canManageWinMusic(self, user)),
-    canDownload: Boolean(self && user.hasWinMusic && canDownloadWinMusic(self, user)),
-    canPlay: Boolean(self && user.hasWinMusic && ((user.hasAdvancedPerk && canPlayWinMusic(self, user)) || canPlayDownloadedWinMusic(self, user))),
-  };
+  return sortUsersForLeaderboard(managedUsers);
 }
 
 function fillPermissionFields(role: UserRole): void {
@@ -8481,11 +7585,6 @@ function setCustomLimitInputs(prefix: string, kind: CustomLimitKind, rule?: Cust
   const valueInput = document.getElementById(`${inputId}Value`) as HTMLInputElement | null;
   const raw = rule && "value" in rule ? rule.value : rule && "factor" in rule ? rule.factor : 1;
   if (valueInput) valueInput.value = String(raw);
-}
-
-function setSelectValue(id: string, value: string): void {
-  const select = document.getElementById(id) as HTMLSelectElement | null;
-  if (select) select.value = value;
 }
 
 function setDuelLimitInputs(prefix: string, rule?: Partial<DuelLimitRule>): void {
@@ -8726,184 +7825,11 @@ function activationTaxInput(): number | null {
   return rate;
 }
 
-function invitationGrantMode(invite: InvitationCode | undefined, kind: "admin" | "advanced"): "relative" | "absolute" | "permanent" {
-  const duration = kind === "admin" ? invite?.adminDurationMs : invite?.advancedDurationMs;
-  const expiresAt = kind === "admin" ? invite?.adminExpiresAt : invite?.advancedExpiresAt;
-  const permanent = kind === "admin" ? invite?.adminPermanent : invite?.advancedPermanent;
-  if (typeof duration === "number") return "relative";
-  if (expiresAt && duration !== null && !permanent) return "absolute";
-  return "permanent";
-}
-
-function invitationDurationParts(duration?: number | null): { amount: number; unit: "day" | "hour" } {
-  if (typeof duration !== "number" || duration <= 0) return { amount: 7, unit: "day" };
-  if (duration % 86_400_000 === 0) return { amount: duration / 86_400_000, unit: "day" };
-  return { amount: Math.max(1, Math.round(duration / 3_600_000)), unit: "hour" };
-}
-
-function invitationGrantSummary(invite: InvitationCode, kind: "admin" | "advanced"): string {
-  if (!invitationRoleIncludes(invite.role, kind)) return "";
-  const duration = kind === "admin" ? invite.adminDurationMs : invite.advancedDurationMs;
-  const expiresAt = kind === "admin" ? invite.adminExpiresAt : invite.advancedExpiresAt;
-  const permanent = kind === "admin" ? invite.adminPermanent : invite.advancedPermanent;
-  if (duration === null || permanent) return "永久";
-  if (typeof duration === "number") {
-    const { amount, unit } = invitationDurationParts(duration);
-    return `注册后 ${amount} ${unit === "day" ? "日" : "小时"}`;
-  }
-  return expiresAt ? `至 ${formatDate(Date.parse(expiresAt))}` : "永久";
-}
-
-function invitationPermissionSummary(permissions?: Partial<PermissionRule>): string {
-  if (!permissions) return "身份组默认";
-  const parts: string[] = [];
-  if (permissions.exchangeMax !== undefined) parts.push(`换牌 0-${permissions.exchangeMax === null ? "不限" : permissions.exchangeMax}`);
-  else parts.push("换牌默认");
-  parts.push("固定 15s");
-  if (permissions.canCreateZeroBaseBet !== undefined) parts.push(`0底注${permissions.canCreateZeroBaseBet ? "允许" : "禁止"}`);
-  else parts.push("0底注默认");
-  if (permissions.maxBaseBet !== undefined) parts.push(`最大底注 ${permissions.maxBaseBet === null ? "不限" : permissions.maxBaseBet}`);
-  else parts.push("最大底注默认");
-  parts.push(`决斗${duelLimitSummary(permissions.duelLimit)}`);
-  return parts.join("；");
-}
-
-function customModeLimitGrantSummary(limits?: CustomModeLimitGrant, durationMs?: number | null): string {
-  if (!limits) return "全局最高设置";
-  const maxBaseBet = limits.maxBaseBet ? customMaxBaseBetSummary(limits.maxBaseBet) : "沿用全局";
-  const settlementCap = limits.settlementCap ? customSettlementCapSummary(limits.settlementCap) : "沿用全局";
-  const duration = durationMs === null
-    ? "永久"
-    : typeof durationMs === "number"
-      ? (() => {
-        const parts = invitationDurationParts(durationMs);
-        return `${parts.amount}${parts.unit === "day" ? "日" : "小时"}`;
-      })()
-      : "永久";
-  return `底注 ${maxBaseBet}；每名输家扣分 ${settlementCap}；${duration}`;
-}
-
-function duelLimitSummary(rule?: Partial<DuelLimitRule>): string {
-  if (!rule) return "默认";
-  const normalized = duelLimitForDisplay(rule);
-  if (normalized.period === "none") return "不允许";
-  if (normalized.period === "unlimited") return "不限";
-  return `${duelPeriodLabel(normalized.period)}${normalized.count ?? 1}次`;
-}
-
-function invitationUseSummary(invite: InvitationCode): string {
-  const policy = invite.usePolicy ?? (invite.remainingUses === null ? "unlimited" : "global-total");
-  if (policy === "unlimited") return "不限次数";
-  if (policy === "global-window") {
-    return `每 ${Math.max(1, Math.round((invite.windowMs ?? 86_400_000) / 86_400_000))} 日最多 ${invite.maxUses ?? 1} 次`;
-  }
-  return `总计 ${invite.maxUses ?? (invite.registrations?.length ?? 0) + (invite.remainingUses ?? 0)} 次`;
-}
-
-function advancedAiGrantSummary(code: {
-  advancedAiDurationMs?: number | null;
-  advancedAiExpiresAt?: string;
-}): string {
-  if (code.advancedAiDurationMs === null) return "永久";
-  if (typeof code.advancedAiDurationMs === "number") {
-    const { amount, unit } = invitationDurationParts(code.advancedAiDurationMs);
-    return `${amount}${unit === "hour" ? "小时" : "日"}`;
-  }
-  if (code.advancedAiExpiresAt) return `至 ${formatDate(Date.parse(code.advancedAiExpiresAt))}`;
-  return "不授予";
-}
-
-function invitationRoleIncludes(role: UserRole, kind: "admin" | "advanced"): boolean {
-  return kind === "admin" ? role === "admin" || role === "admin-advanced" : role === "advanced" || role === "admin-advanced";
-}
-
-function activationPolicyOptions(selected: ActivationUsePolicy): string {
-  const policies: ActivationUsePolicy[] = ["unlimited", "global-total", "per-user-total", "global-window", "per-user-window"];
-  return policies.map((policy) => `<option value="${policy}" ${policy === selected ? "selected" : ""}>${activationPolicyLabel(policy)}</option>`).join("");
-}
-
-function activationPolicyLabel(policy: ActivationUsePolicy): string {
-  return (
-    {
-      unlimited: "不限次数",
-      "global-total": "全局总次数",
-      "per-user-total": "每用户总次数",
-      "global-window": "全局滚动周期",
-      "per-user-window": "每用户滚动周期",
-    } as Record<ActivationUsePolicy, string>
-  )[policy];
-}
-
-function activationTitleSummary(activation: ActivationCode): string {
-  const mode = activation.titleMode ?? "default";
-  if (mode === "fixed") return `固定：${activation.title ?? ""}`;
-  if (mode === "user-custom") return "用户自定义";
-  return "默认（不改变）";
-}
-
-function activationNicknameColorSummary(activation: ActivationCode): string {
-  const mode = activation.nicknameColorMode ?? "default";
-  if (mode === "fixed") return `固定：${activation.nicknameColor ?? ""}`;
-  if (mode === "user-custom") return "用户自定义";
-  return "默认（不改变）";
-}
-
-function reservedRoomCodeGrantSummary(mode?: "user-input" | "random"): string {
-  if (mode === "user-input") return "用户输入";
-  if (mode === "random") return "随机生成";
-  return "不赠送";
-}
-
-function activationGrantSummary(activation: ActivationCode, kind: "admin" | "advanced"): string {
-  const duration = kind === "admin" ? activation.adminDurationMs : activation.advancedDurationMs;
-  const expiresAt = kind === "admin" ? activation.adminExpiresAt : activation.advancedExpiresAt;
-  if (duration === undefined && !expiresAt) return "默认（不改变）";
-  if (duration === null) return "永久";
-  if (expiresAt) return `至 ${formatDate(Date.parse(expiresAt))}`;
-  const { amount, unit } = invitationDurationParts(duration);
-  return `${amount} ${unit === "day" ? "日" : "小时"}`;
-}
-
-function durationLabel(duration?: number | null): string {
-  if (duration === null) return "永久";
-  if (duration === undefined) return "";
-  return `${Math.round(duration / 86_400_000)} 日`;
-}
-
 function durationInputValue(prefix: string): number | null | false {
   const mode = selectValue(`${prefix}Mode`);
   if (mode === "none") return false;
   if (mode === "permanent") return null;
   return Number(inputValue(`${prefix}Days`) ?? 1) * 86_400_000;
-}
-
-function exchangeMaxOptions(selected: number | null | undefined): string {
-  const value = selected === null ? -1 : selected ?? 3;
-  const options = [0, 1, 2, 3, 4, 5, -1];
-  if (!options.includes(value)) options.splice(options.length - 1, 0, value);
-  return options
-    .map((option) => `<option value="${option}" ${option === value ? "selected" : ""}>${option < 0 ? "不限" : option}</option>`)
-    .join("");
-}
-
-function requestKindLabel(kind: UserRequestView["kind"]): string {
-  return ({ ticket: "工单", unban: "解封申请", nickname: "昵称修改", security: "安全审计" } as const)[kind];
-}
-
-function requestStatusLabel(status: UserRequestView["status"]): string {
-  return ({ open: "待处理", approved: "已通过", replied: "已回复", ignored: "已忽略" } as const)[status];
-}
-
-function toLocalDateTime(value?: string): string {
-  if (!value) return "";
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "";
-  const utc8 = new Date(date.getTime() + 8 * 60 * 60 * 1000);
-  return utc8.toISOString().slice(0, 16);
-}
-
-function cssEscape(value: string): string {
-  return CSS.escape ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
 }
 
 function validateSetup(playerCount: number, botCount: number): string | undefined {
@@ -8951,25 +7877,6 @@ function updateModalInitialHandSizeHint(): void {
     : `留空使用规则默认；${modal.kind === "local" ? "按总人数（含机器人）" : "按玩家数量"}可设 ${minimum}-${maximum}`;
 }
 
-function editRoomBetHintText(capacity: number, initialHandSize?: number): RoomBetHintContent {
-  const seats = Number.isInteger(capacity) && capacity >= 2 ? capacity : 2;
-  const handSize = effectiveInitialHandSize(initialHandSize, seats);
-  const total = seats * handSize;
-  const maximum = effectiveMaxBaseBet(currentUser);
-  const minimumBet = currentUser?.permissions.canCreateZeroBaseBet ? 0 : 1;
-  if (total > 100) {
-    const cap = maximum === null ? null : normalMaxBaseBet(maximum, total);
-    return {
-      className: "duel-hint card-war-hint",
-      text: `算牌大战：总发牌数 ${total} 张（${seats} 人 × 初始手牌 ${handSize} 张），底注上限同步降为 ${cap ?? "不限"}；当牌堆和弃牌堆较少时可能会出现预期之外的结果。`,
-    };
-  }
-  return {
-    className: "muted room-bet-hint",
-    text: `底注允许范围 ${minimumBet}-${maximum ?? "不限"}；当前总发牌数 ${total} 张，超过 100 张将进入算牌大战并降低底注上限。`,
-  };
-}
-
 function updateEditRoomBetHint(): void {
   if (!room) return;
   const hint = document.querySelector<HTMLElement>("#editRoomBetHint");
@@ -8977,32 +7884,14 @@ function updateEditRoomBetHint(): void {
   const capacity = Number((document.querySelector("#editRoomCapacity") as HTMLInputElement | null)?.value ?? room.capacity);
   const raw = ((document.querySelector("#editRoomInitialHandSize") as HTMLInputElement | null)?.value ?? "").trim();
   const parsed = raw !== "" && /^\d+$/.test(raw) ? Number(raw) : undefined;
-  const content = editRoomBetHintText(capacity, parsed);
+  const content = editRoomBetHintText(currentUser, capacity, parsed);
   hint.className = content.className;
   hint.textContent = content.text;
-}
-
-function isHexColor(value?: string): value is string {
-  return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value);
-}
-
-function effectiveMaxBaseBet(user?: PublicUser): number | null {
-  if (!user) return 100;
-  return user.permissions.maxBaseBet;
-}
-
-function effectiveCustomMaxBaseBet(user?: PublicUser): number | null {
-  if (!user) return resolveCustomMaxBaseBet(defaultCustomModeLimits().maxBaseBet, 100);
-  return resolveCustomMaxBaseBet(user.customModeLimits?.maxBaseBet ?? defaultCustomModeLimits().maxBaseBet, user.permissions.maxBaseBet);
 }
 
 function effectiveRoomMaximumBaseBet(user: PublicUser | undefined, customMode: boolean): number | null {
   const maximum = customMode ? effectiveCustomMaxBaseBet(user) : effectiveMaxBaseBet(user);
   return !customMode && maximum !== null ? maximum * 100 : maximum;
-}
-
-function customInitialHandSizeMax(rules: ResolvedCustomRules | undefined, players: number): number {
-  return customInitialHandSizeMaximum(rules ?? { deck: { cards: {} } }, players);
 }
 
 function isDuelBaseBet(value: number, user?: PublicUser): boolean {
@@ -9020,7 +7909,7 @@ function duelLimitText(): string {
   return `${periodText}仅可创建 ${rule.count} 个决斗房间`;
 }
 
-type RoomBetHintContent = { className: string; text: string };
+
 
 function computeRoomBetHint(baseBet: number, playerCount: number, initialHandSizeRaw: string): RoomBetHintContent {
   const maximum = effectiveMaxBaseBet(currentUser);
@@ -9150,74 +8039,8 @@ function validateRoomTimeLimitInput(raw: string, label: string): string | undefi
   }
 }
 
-function createAudio() {
-  let ctx: AudioContext | undefined;
-  let lastTick = 0;
-  return {
-    enabled: localStorage.getItem("ionStormAudio") !== "0",
-    play(name: "click" | "react" | "deal" | "tick" | "win" | "start") {
-      if (!this.enabled) return;
-      if (name === "tick" && Date.now() - lastTick < 900) return;
-      if (name === "tick") lastTick = Date.now();
-      ctx ??= new AudioContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      const freq = { click: 360, react: 520, deal: 240, tick: 780, win: 660, start: 440 }[name];
-      osc.frequency.value = freq;
-      osc.type = name === "react" ? "sawtooth" : "sine";
-      gain.gain.value = 0.001;
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      gain.gain.exponentialRampToValueAtTime(name === "tick" ? 0.035 : 0.06, ctx.currentTime + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + (name === "win" ? 0.42 : 0.16));
-      osc.stop(ctx.currentTime + (name === "win" ? 0.45 : 0.18));
-    },
-  };
-}
-
-function toast(message: string): void {
-  const el = document.createElement("div");
-  el.className = "toast";
-  el.textContent = message;
-  document.body.append(el);
-  setTimeout(() => el.remove(), 2600);
-}
-
-async function copyText(value: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value);
-      return true;
-    }
-  } catch {
-    // Fall through to the legacy, user-gesture-friendly clipboard path.
-  }
-  const textarea = document.createElement("textarea");
-  textarea.value = value;
-  textarea.setAttribute("readonly", "");
-  textarea.style.cssText = "position:fixed;opacity:0;pointer-events:none";
-  document.body.append(textarea);
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-  return copied;
-}
-
-function escapeHtml(input: string): string {
-  return input.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
-}
-
-function renderGameLog(input: string): string {
-  let html = escapeHtml(input);
-  for (const ion of LOG_ION_FORMATS) html = html.replaceAll(escapeHtml(ion.label), ion.html);
-  return html;
-}
-
-function escapeAttr(input: string): string {
-  return escapeHtml(input).replace(/`/g, "&#96;");
-}
-
+// 原来的 createAudio / toast / copyText / escapeHtml / renderGameLog / escapeAttr 已搬到
+// audio.ts 与 dom.ts（S0 地基）；LOG_ION_FORMATS 跟着 renderGameLog 一起搬进 dom.ts。
 declare global {
   interface Window {
     render_game_to_text: () => string;

@@ -27,7 +27,7 @@ import { addGameLogMultiplier, currentGameLogMultiplier, multiplyGameLogMultipli
 
 export const TURN_MS = 60_000;
 export const OPENING_EXCHANGE_MS = 15_000;
-export const AUTOMATED_ACTION_DELAY_MS = 1_000;
+export const AUTOMATED_ACTION_DELAY_MS = 2_000;
 const WEAK_ACID_ANIONS = new Set<CardId>(["S^{2-}", "SO_3^{2-}", "CO_3^{2-}", "SiO_3^{2-}", "PO_4^{3-}", "Ac^-"]);
 // 强酸制弱酸顺序：H2SO3 > H3PO4 > HAc > H2CO3 > H2S > H2SiO3（数值越小酸性越强）
 const WEAK_ACID_STRENGTH: Record<CardId, number> = {
@@ -309,12 +309,14 @@ export function applyAction(input: GameState, playerId: string, action: ActionIn
   const beforeTotal = game.scoring?.total ?? 0;
   const beforeLogHead = game.log[0];
   const event = beginActionEvent(game, player, requestedAction, source);
+  game.tableFx = {};
 
   switch (requestedAction.type) {
     case "accept-draw":
       resolveAcceptDraw(game, player);
       break;
     case "counter-draw":
+      game.tableFx.card = requestedAction.method;
       resolveCounterDraw(game, player, requestedAction.method);
       break;
     case "follow-function":
@@ -347,6 +349,7 @@ export function applyAction(input: GameState, playerId: string, action: ActionIn
       resolveFunction(game, player, requestedAction.card);
       break;
     case "wang-zha":
+      game.tableFx.card = "WangZha";
       removeFromHand(player, "Acid", 1);
       removeFromHand(player, "Alkali", 1);
       game.zones.discard.push("Acid", "Alkali");
@@ -580,6 +583,10 @@ export function drawCards(
       });
     }
   }
+  if (game.tableFx && drawn.length) {
+    const draws = game.tableFx.draws ??= [];
+    draws[seat] = (draws[seat] ?? 0) + drawn.length;
+  }
   return drawn;
 }
 
@@ -740,8 +747,9 @@ function resolveIon(game: GameState, player: PlayerState, card: CardId, count: n
   const target = targetId ? targets.find((item) => item.id === targetId) : targets[0];
   if (!target) {
     game.zones.solution.push(...Array(count).fill(card));
-    game.log.unshift(`${player.nickname} 将 ${count} 张 ${LABELS[card]} 加入溶液区`);
+    game.log.unshift(`${player.nickname} 打出 ${count} 张 ${LABELS[card]}，加入溶液区`);
   } else {
+    game.log.unshift(`${player.nickname} 打出 ${count} 张 ${LABELS[card]}`);
     resolveReactionTarget(game, player, card, count, target);
   }
   stabilizeTableReactions(game, player);
@@ -852,6 +860,7 @@ function findNextTableReaction(game: GameState): ReactionGroup | undefined {
 }
 
 function resolveFunction(game: GameState, player: PlayerState, card: CardId): void {
+  game.tableFx = { card };
   removeFromHand(player, card, 1);
   game.zones.discard.push(card);
   switch (card) {
@@ -908,6 +917,7 @@ function resolveFunction(game: GameState, player: PlayerState, card: CardId): vo
       break;
     case "Ban": {
       const target = game.players[nextSeat(game, player.seat)];
+      game.tableFx.skippedId = target.id;
       target.skipped = true;
       game.log.unshift(`${player.nickname} 使用禁，跳过 ${target.nickname}`);
       spendActionPoint(game);
@@ -968,6 +978,7 @@ function resolveEnoughChoice(game: GameState, player: PlayerState, selectedCard:
   const choice = pending.choices.find((item) => item.card === selectedCard);
   if (!choice || !Number.isInteger(selectedCount) || selectedCount < 1 || selectedCount > choice.maxCount) return;
   game.pendingChoice = undefined;
+  game.tableFx = { card: "Enough", reagent: selectedCard };
   removeFromHand(player, selectedCard, selectedCount);
   game.zones.solution.push(...Array(selectedCount).fill(selectedCard));
   const reacting = removeEnoughTargets(game, selectedCard);
@@ -991,7 +1002,7 @@ function resolveEnoughChoice(game: GameState, player: PlayerState, selectedCard:
     pointsOperation: points > 0 ? `+${points}` : undefined,
   });
   game.log.unshift(
-    `${player.nickname} 使用足量 ${cardText(selectedCard)}，将 ${selectedCount} 张所选离子放入溶液区，与 ${formatCardList(reacting)} 反应并获得 ${reacting.length} 次出牌机会`,
+    `${player.nickname} 为足量打出 ${selectedCount} 张 ${cardText(selectedCard)}，与 ${formatCardList(reacting)} 反应并获得 ${reacting.length} 次出牌机会`,
   );
   spendActionPoint(game);
 }
@@ -1014,6 +1025,7 @@ function resolveImpurity(game: GameState, player: PlayerState): void {
 
   const ionIndex = ionIndexes[Math.floor(Math.random() * ionIndexes.length)];
   const drawn = game.zones.drawPile.splice(ionIndex, 1)[0];
+  (game.tableFx ??= {}).revealed = drawn;
   player.hand.push(drawn);
   const points = addScore(game, player, 1);
   appendGameEvent(game, player, {
@@ -1310,6 +1322,7 @@ function applyTurnStartRadiation(game: GameState, seat = game.currentPlayer): vo
   const player = game.players[seat];
   const uranium = game.zones.products.filter((p) => p.cards.includes("U") && (p.radiationLeft ?? 0) > 0);
   for (const product of uranium) {
+    ((game.tableFx ??= {}).radiation ??= []).push(product.id);
     product.radiationLeft = (product.radiationLeft ?? 1) - 1;
     const scorePlayer = game.players.find((candidate) => candidate.id === product.ownerPlayerId) ?? player;
     const drawn = drawCards(game, player.seat, 1, {
@@ -1521,6 +1534,7 @@ function applyPostDrawEffects(game: GameState, effects: PostDrawEffect[], startS
   let drawn = 0;
   for (const effect of effects) {
     if (effect.type !== "draw-all") continue;
+    if (effect.reason === "核泄漏") (game.tableFx ??= {}).leak = true;
     let seat = startSeat;
     for (let playerIndex = 0; playerIndex < game.players.length; playerIndex++) {
       drawn += drawCards(game, seat, effect.count, {
@@ -1557,6 +1571,7 @@ function applyPostDrawEffectsScored(
   let drawn = 0;
   for (const effect of effects) {
     if (effect.type !== "draw-all") continue;
+    if (effect.reason === "核泄漏") (game.tableFx ??= {}).leak = true;
     let seat = startSeat;
     for (let playerIndex = 0; playerIndex < game.players.length; playerIndex++) {
       drawn += drawCards(game, seat, effect.count, {

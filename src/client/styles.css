@@ -1,3553 +1,4464 @@
 :root {
-  color-scheme: light;
-  font-family:
-    Inter, "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  background: #f5f0e8;
-  color: #20242a;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
+  --lightningcss-light:initial;
+  --lightningcss-dark:;
+  /* 主题色由设置弹窗的「常规设置」写入 html 行内样式，这里只提供默认值。 */
+  --primary-theme-color:#226b70;
+  --primary-theme-contrast:#fff;
+  /* 顶栏（以及顶栏里那两个下拉菜单）的统一字号：Logo 副标题 / 状态胶囊 / 右侧按钮 /
+     「管理」触发按钮 / 菜单项全都用这一个值 —— 菜单里的文字和右边「排行榜 / 设置」是
+     同一个字号（都由它决定），不会再出现菜单字比按钮小一档的情况。改这一处整条顶栏跟着变。 */
+  --topbar-font:14px;
+  /* 顶栏按钮的统一字重：排行榜 / 设置 /「管理」/ 两个下拉的菜单项都用它，
+     和 --topbar-font 一起构成顶栏唯一的「字体套餐」，不再各写各的。 */
+  --topbar-weight:500;
+  /* ── 卡牌尺寸：两个区域各有一个来源 ──────────────────────────────────────────
+     手牌（app.ts 的 updateCardSizes() 按 window.innerWidth 写这两个）：
+       手机（< 768px）76×106、电脑（≥ 768px）72×100
+     溶液区（physics.ts 的 solutionCardSize() 按**牌数**写 --sol-card-size）：
+       电脑基准 72px、手机基准 56px；N > 10 时 × (10 / N)，下限 40px；
+       高度 = 宽 × 1.4（.solution-zone 里的 calc）。
+     全站没有任何 clamp / vw / 媒体查询参与卡牌宽高。
+     下面这几行只是「JS 还没跑」时的兜底，写完立刻会被 JS 覆盖。
+        --hand-card-w / --hand-card-h   手牌宽高（.hand-area .card 直接吃）
+        --sol-card-size                 溶液区牌宽（.solution-zone 映射成 --card-width / --card-height）
+     牌内的化学式 / 种类 / 角标 / 留白 / 色条仍然是 calc(var(--card-width) × 系数)：
+     --card-width 在 .hand-area / .solution-zone 上分别被映射到这两套变量（见下面那两段），
+     所以字号永远跟着牌宽等比缩放，不需要在这里再算一遍。
+     最后两个是兜底别名：不在任何区域里的牌（开局换牌弹窗 .exchange-grid、手牌悬浮预览
+     .flyout-preview-card）按手牌尺寸走。 */
+  --hand-card-w:72px;
+  --hand-card-h:100px;
+  --sol-card-size:72px;
+  --card-width:var(--hand-card-w);
+  --card-height:var(--hand-card-h);
+  color-scheme:light;
+  color:#20242a;
+  font-synthesis:none;
+  text-rendering:optimizelegibility;
+  background:#f5f0e8;
+  font-family:Inter,Segoe UI,Microsoft YaHei,system-ui,-apple-system,BlinkMacSystemFont,sans-serif;
 }
-
 * {
-  box-sizing: border-box;
+  box-sizing:border-box;
 }
-
 body {
-  margin: 0;
-  min-width: 0;
-  min-height: 100vh;
-  min-height: 100dvh;
-  overflow-x: hidden;
-  background:
-    linear-gradient(135deg, rgba(55, 112, 128, 0.12), transparent 34%),
-    linear-gradient(315deg, rgba(178, 68, 54, 0.11), transparent 38%),
-    #f7f3eb;
+  background:linear-gradient(135deg,#3770801f,#0000 34%),linear-gradient(315deg,#b244361c,#0000 38%),#f7f3eb;
+  min-width:0;
+  min-height:100dvh;
+  margin:0;
+  overflow-x:hidden;
 }
-
-html,
-body,
-#app {
-  height: 100%;
+html,body,#app {
+  height:100%;
 }
-
-button,
-input,
-select,
-textarea {
-  font: inherit;
+button,input,select,textarea {
+  font:inherit;
 }
-
 button {
-  border: 0;
-  cursor: pointer;
-  white-space: nowrap;
+  cursor:pointer;
+  white-space:nowrap;
+  border:0;
 }
-
 button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
+  cursor:not-allowed;
+  opacity:.45;
 }
-
 .shell {
-  height: 100vh;
-  display: grid;
-  grid-template-rows: auto 1fr auto;
-  overflow: hidden;
+  grid-template-rows:auto 1fr auto;
+  height:100vh;
+  display:grid;
+  position:relative;
+  overflow:hidden;
 }
-
 .shell.has-request-notice {
-  grid-template-rows: auto auto 1fr auto;
+  grid-template-rows:auto auto 1fr auto;
 }
-
+/* 顶栏是这一屏唯一的一层头部，一行三个格子：Logo 靠左 / 倒计时触发器居中 / 功能按钮靠右。
+   中间那组（倒计时 + ▾）只有一片胶囊宽，绝对居中在屏幕中线上（见 .topbar-status）——
+   不再跟着网格第 2 列居中于左右两组之间：那样两侧列宽不等时会偏十几到几十像素。
+   左右两组再宽也挤不动它；≤860px 时退回网格第 2 列，免得压到右侧按钮上。
+   状态胶囊全部收进触发器下面的下拉（.status-menu-popover），顶栏高度在任何宽度下都只有这一行。 */
 .topbar {
-  display: grid;
-  grid-template-columns: minmax(160px, 1fr) auto minmax(180px, 1fr);
-  gap: 12px;
-  align-items: center;
-  padding: 14px clamp(12px, 3vw, 28px);
-  border-bottom: 1px solid rgba(32, 36, 42, 0.12);
-  background: rgba(255, 252, 246, 0.88);
-  backdrop-filter: blur(16px);
-  position: sticky;
-  top: 0;
-  z-index: 5;
+  /* 顶栏统一字号（--topbar-font）在 :root 里定义：Logo 副标题 / 倒计时 / 右侧按钮 /
+     两个下拉菜单的菜单项全部用它，只有 .brand h1（Logo 字标）保持自己的字号。 */
+  -webkit-backdrop-filter:blur(16px);
+  backdrop-filter:blur(16px);
+  z-index:5;
+  background:#fffcf6e0;
+  border-bottom:1px solid #20242a1f;
+  grid-template-columns:auto minmax(0,1fr) auto;
+  align-items:center;
+  gap:12px;
+  padding:14px clamp(12px,3vw,28px);
+  font-size:var(--topbar-font);
+  display:grid;
+  position:sticky;
+  top:0;
 }
-
+/* 顶栏里所有按钮（排行榜 / 设置 /「管理」触发按钮）的字体参数只在这一处：
+   字号 14px、字重 500、字体族继承（font-family:inherit，不引入任何自造字体）。
+   两个下拉里的菜单项在下面用同一组变量，所以「管理」「排行榜」「菜单项」是同一套数值，
+   不可能再出现「菜单字比按钮小/细」的情况。昵称胶囊 .account-chip 例外，它有自己那套 800 强调。 */
+.topbar .btn:not(.account-chip) {
+  font-size:var(--topbar-font);
+  font-family:inherit;
+  font-weight:var(--topbar-weight);
+}
 .brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+  align-items:center;
+  gap:10px;
+  min-width:0;
+  display:flex;
 }
-
 .mark {
-  width: 38px;
-  height: 38px;
-  flex: 0 0 38px;
-  padding: 0;
-  border-radius: 8px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  background: linear-gradient(135deg, #226b70, #c64f3f);
-  font-weight: 900;
-  box-shadow: 0 12px 30px rgba(34, 107, 112, 0.25);
-  cursor: pointer;
+  color:#fff;
+  cursor:pointer;
+  background:linear-gradient(135deg,var(--primary-theme-color,#226b70),#c64f3f);
+  border-radius:8px;
+  flex:0 0 38px;
+  place-items:center;
+  width:38px;
+  height:38px;
+  padding:0;
+  /* 字标里的 Ion 自己一档：顶栏把 font-size 收到 --topbar-font 了，这里不写死的话
+     顶栏里的 Logo 会比起始界面那个小一号，两处就对不上了。 */
+  font-size:16px;
+  font-weight:900;
+  display:grid;
+  box-shadow:0 12px 30px #226b7040;
 }
-
 .brand h1 {
-  margin: 0;
-  font-size: 20px;
-  line-height: 1.05;
+  margin:0;
+  font-size:20px;
+  line-height:1.05;
 }
-
 .brand span {
-  display: block;
-  color: #69727b;
-  font-size: 12px;
-  margin-top: 2px;
+  color:#69727b;
+  margin-top:2px;
+  font-size:var(--topbar-font);
+  display:block;
 }
-
+/* 回合倒计时：从原来 118×64 的深色大块压成紧凑胶囊，是中间那一组的第一行（状态胶囊在它下面）。
+   字号也跟顶栏统一（--topbar-font）：数字靠字重 900 和白色区分，不再单独放大一号。
+   标签可能是一串昵称，给它一个上限 + 省略号，别把整组往两边撑。 */
 .timer {
-  min-width: 118px;
-  padding: 9px 16px;
-  text-align: center;
-  border-radius: 8px;
-  background: #20242a;
-  color: #fff;
-  box-shadow: 0 10px 28px rgba(32, 36, 42, 0.22);
+  text-align:center;
+  color:#fff;
+  background:#20242a;
+  border-radius:999px;
+  flex:0 0 auto;
+  align-items:center;
+  gap:6px;
+  min-width:0;
+  padding:5px 12px;
+  box-shadow:0 8px 20px #20242a2e;
+  display:inline-flex;
 }
-
 .timer.mine {
-  background: #226b70;
+  background:#226b70;
 }
-
 .timer.theirs {
-  background: #20242a;
+  background:#20242a;
 }
-
 .timer strong {
-  display: block;
-  font-size: 25px;
-  line-height: 1;
+  font-size:var(--topbar-font);
+  font-weight:900;
+  line-height:1;
+  display:block;
 }
-
 .timer span {
-  color: #d8dedf;
-  font-size: 11px;
+  color:#d8dedf;
+  text-overflow:ellipsis;
+  max-width:8em;
+  overflow:hidden;
+  font-size:var(--topbar-font);
+  line-height:1;
+  white-space:nowrap;
 }
-
 .timer.danger {
-  background: #b63e32;
-  animation: pulse 0.9s infinite;
+  background:#b63e32;
+  animation:.9s infinite pulse;
 }
-
 @keyframes pulse {
   50% {
-    transform: scale(1.03);
+    transform:scale(1.03);
   }
 }
-
+/* 顶栏右侧按钮组：间距比主区域小一档。顶栏纵向 align-items:center，按钮组和 Logo 方块（38px）
+   自然对齐，不再需要 margin-top 去凑。其余地方（弹窗 / 规则卡片）的 .top-actions 不受影响。 */
 .top-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap:wrap;
+  justify-content:flex-end;
+  gap:6px;
+  display:flex;
 }
-
+/* 顶栏里这一个是固定落在第 3 列的：中间那一组是绝对定位、不参与自动落格，
+   不写死列号它就会被自动排到第 2 列去。也不允许换行——换行会把顶栏撑高、把中间那组挤歪 */
+.topbar>.top-actions {
+  flex-wrap:nowrap;
+  grid-area:1/3/2/4;
+}
+/* 「管理 ▾」下拉：顶栏右侧只留 用户 / 排行榜 / 设置 三个按钮，联机与建房相关操作全收进这个菜单。
+   和 .account-menu 一样是「按钮 + 绝对定位浮层」，但 z-index 抬到 1000，避免被公告条 / 状态胶囊盖住。
+   菜单项按纯文字项做：不要 .btn 那条米色底和描边，只留 hover 变色，字号与顶栏按钮完全一致。 */
+.top-menu {
+  z-index:1000;
+  position:relative;
+}
+/* 触发按钮：「管理」/ 竖线 / 倒三角三件套用 flex 居中（靠 baseline 对齐会让三角看着偏下）。
+   字号 / 字重 / 字体族不在这里写：由上面那条 .topbar .btn:not(.account-chip) 统一给
+   （14px / 500 / inherit），所以「管理」和右边「排行榜 / 设置」拿到的是同一组声明。 */
+.top-menu-trigger {
+  justify-content:center;
+  align-items:center;
+  gap:4px;
+  display:inline-flex;
+}
+/* 「管理」右侧、▾ 左侧那条浅灰细竖线：14px 高、1px 宽，靠 align-items:center 垂直居中；
+   左右各留 2px，加上 flex 的 gap 4px，视觉上离文字和三角都是 6px。 */
+.top-menu-sep {
+  align-self:center;
+  flex:0 0 auto;
+  width:0;
+  height:14px;
+  margin:0 2px;
+  border-left:1px solid rgba(0, 0, 0, .2);
+}
+/* 倒三角：默认朝下，展开时按钮带 .is-open，rotate(180deg) 变成朝上。
+   1) 形状：不用 ▾ 字符——U+25BE 是「小三角」，10px 下实测只有 4×3 像素（截图里就是个点），
+      所以直接用三条边框画一个实心倒三角：左右边框各 6px + 上边框 6px = 宽 12px、高 6px，
+      颜色跟随 currentColor，与字体无关，任何环境形状一致。
+      DOM 里那个 ▾ 保留当「CSS 没加载」的兜底，font-size:0 把它收掉。
+   2) 动画：transition 0.3s ease；又因为整个应用是 app.innerHTML 全量重渲、展开瞬间按钮是
+      新建的 DOM 节点（新建节点的初始样式不触发 transition），所以真正播动画的是下面这条
+      keyframes（插入即播放，同样 0.3s），transform + transition 负责节点被复用时的过渡。 */
+@keyframes top-menu-caret-flip {
+  from { transform:rotate(0deg); }
+  to { transform:rotate(180deg); }
+}
+.top-menu-caret {
+  flex:0 0 auto;
+  width:0;
+  height:0;
+  border-left:6px solid transparent;
+  border-right:6px solid transparent;
+  border-top:6px solid currentColor;
+  font-size:0;
+  line-height:0;
+  transition:transform .3s ease;
+}
+.top-menu-trigger.is-open .top-menu-caret,
+.status-trigger.is-open .top-menu-caret {
+  transform:rotate(180deg);
+  animation:top-menu-caret-flip .3s ease both;
+}
+.top-menu-popover {
+  -webkit-backdrop-filter:blur(16px);
+  backdrop-filter:blur(16px);
+  background:#fffcf6f7;
+  border:1px solid #20242a1a;
+  border-radius:12px;
+  gap:2px;
+  width:max-content;
+  /* 你说至少 160；实测原来就是 172，按 160 写反而变窄。这里取 200，菜单肉眼可见地比之前宽，
+     菜单项文字离左右边缘各 6 + 16 = 22px，不会再显得「贴边」。 */
+  min-width:200px;
+  padding:6px;
+  display:grid;
+  position:absolute;
+  top:calc(100% + 8px);
+  right:0;
+  z-index:1000;
+  box-shadow:0 18px 40px #20242a2b, 0 2px 6px #20242a1a;
+}
+/* 菜单项 = 纯文字项：把 .btn / .player-kick 的底色、描边、居中排版全部抹掉，
+   只留「铺满宽度 + 左对齐 + 10px/16px 的上下内边距 + 悬停变色」。
+   字体和「排行榜」按钮同一套：14px / 字重 500 / 字体族继承（三个值都来自同一组变量），
+   行高由 10px 内边距撑出来，不再用 min-height 兜。 */
+.top-menu-popover .btn,
+.top-menu-popover .player-kick {
+  justify-content:flex-start;
+  align-items:center;
+  text-align:left;
+  color:#252b31;
+  background:none;
+  border:0;
+  border-radius:8px;
+  width:100%;
+  padding:10px 16px;
+  font-size:var(--topbar-font);
+  font-family:inherit;
+  font-weight:var(--topbar-weight);
+  line-height:1.3;
+  transition:background-color .15s ease, color .15s ease;
+  display:flex;
+}
+.top-menu-popover .btn:hover,
+.top-menu-popover .player-kick:hover {
+  background:#20242a14;
+}
+/* 「确认开始 / 再来一局」是菜单里的主操作：不铺满一块主题色，只用主题色文字 + 淡底。
+   字重也统一走 --topbar-weight（和别的菜单项一致），靠颜色而不是粗细拉开层次。 */
+.top-menu-popover .btn.primary {
+  color:var(--primary-theme-color,#226b70);
+  background:#226b7014;
+  font-weight:var(--topbar-weight);
+}
+.top-menu-popover .btn.primary:hover {
+  background:#226b7024;
+}
+/* 「打开 AI 建议」那一组是「推理强度 + 按钮」，在菜单里竖排，别横向把菜单撑宽。 */
+.top-menu-popover .ai-advice-controls {
+  flex-direction:column;
+  align-items:stretch;
+  gap:2px;
+  width:100%;
+}
+/* 推理强度这一行也按菜单项排：去掉外面那块紫色底和描边（和纯文字菜单混在一起太跳），
+   左内边距对齐别的菜单项（16px），下拉框自己留一条浅描边。 */
+.top-menu-popover .ai-level-label {
+  justify-content:space-between;
+  color:#252b31;
+  background:none;
+  border:0;
+  gap:10px;
+  padding:6px 16px;
+  font-size:var(--topbar-font);
+  font-weight:var(--topbar-weight);
+}
+.top-menu-popover .ai-level-label select {
+  background:#fff;
+  border:1px solid #20242a1f;
+  border-radius:8px;
+  min-height:30px;
+  font-size:var(--topbar-font);
+}
+.top-menu-popover .btn.ai {
+  color:#5d2c8c;
+  background:none;
+  border:0;
+  box-shadow:none;
+}
+.top-menu-popover .btn.ai:hover {
+  background:#5d2c8c14;
+}
+/* 破坏性操作（退出 / 退出房间 / 解散房间）：一条分割线隔开，文字保持红色，
+   但不要 .btn.danger 那块红底——菜单里红底太重，跟纯文字项混在一起会跳。 */
+.top-menu-danger {
+  grid-template-columns:1fr;
+  margin-top:6px;
+  padding-top:6px;
+  border-top:1px solid #20242a1a;
+  display:grid;
+}
+.top-menu-popover .top-menu-danger .btn,
+.top-menu-popover .top-menu-danger .player-kick {
+  color:#a4392c;
+  background:none;
+}
+.top-menu-popover .top-menu-danger .btn:hover,
+.top-menu-popover .top-menu-danger .player-kick:hover {
+  color:#8c2d22;
+  background:#b63e321a;
+}
+.top-menu-popover .muted {
+  padding:4px 16px 6px;
+  max-width:232px;
+  font-size:var(--topbar-font);
+  line-height:1.35;
+  white-space:normal;
+}
+/* 顶栏中列：只剩「倒计时 + ▾」一个触发器，绝对水平居中。
+   left:50% + translateX(-50%) 以 .topbar 的 padding box 为准（顶栏是 position:sticky，本身就是定位祖先），
+   左右 padding 对称，所以触发器中心正好落在屏幕中线上；原来走网格第 2 列、居中于左右两组之间，
+   实测偏左 38px（左侧 Logo 比右侧按钮组窄）。
+   绝对定位还有个正合意的副作用：左右两组再宽也挤不动它，不会被压扁或换行。
+   窄屏（≤860px）左右两组快贴到中线时，退回网格第 2 列居中（见文件末尾的 @media）。 */
+.topbar-status {
+  justify-content:center;
+  align-items:center;
+  min-width:0;
+  max-width:calc(100% - 16px);
+  white-space:nowrap;
+  display:flex;
+  position:absolute;
+  top:50%;
+  left:50%;
+  transform:translate(-50%, -50%);
+}
+/* 触发器 = 倒计时胶囊 + 倒三角，整块可点；展开时胶囊外面加一圈主题色描边。
+   它不挂 .btn：胶囊自己就是那块深色底，再套一层米色按钮底会变成「按钮里装按钮」。 */
+.status-menu {
+  z-index:1000;
+  min-width:0;
+  display:inline-flex;
+  position:relative;
+}
+/* 触发器的盒子 = 左边 18px 空白 + 胶囊 + 6px 间距 + 12px 三角。
+   左边那 18px 是「间距 + 三角」的镜像：整块绝对居中时，穿过屏幕中线的是胶囊中心，
+   而不是「胶囊 + 三角」这个合体的中点（否则胶囊会偏左 9px）。 */
+.status-trigger {
+  color:#20242a;
+  cursor:pointer;
+  background:none;
+  border:0;
+  gap:6px;
+  min-width:0;
+  max-width:100%;
+  padding:0 0 0 18px;
+  font:inherit;
+  align-items:center;
+  display:inline-flex;
+}
+.status-trigger:focus-visible .timer,
+.status-trigger.is-open .timer {
+  outline:2px solid #226b7066;
+  outline-offset:2px;
+}
+/* 中列被压到极限时先让出昵称的宽度（秒数 + 倒三角必须一直看得见）：
+   .timer 默认是 flex:0 0 auto 不收缩，这里改成可收缩，昵称自己带省略号。 */
+.topbar-status .timer {
+  flex:0 1 auto;
+  min-width:0;
+  overflow:hidden;
+}
+.topbar-status .timer span {
+  min-width:0;
+}
+/* 状态下拉：和「管理 ▾」下拉同一套外观（毛玻璃 / 圆角 / 阴影 / 1000 的层级），
+   区别只在定位——触发器在顶栏中间，所以浮层从胶囊正下方展开、以它为中心左右居中。
+   高度封顶 + 内部滚动：房间加对局全量状态最多十来行，不能让它往下盖掉半块棋盘。
+   宽度上限跟着视口走（100vw - 24px），窄屏不会顶出屏幕。 */
+.status-menu-popover {
+  -webkit-backdrop-filter:blur(16px);
+  backdrop-filter:blur(16px);
+  background:#fffcf6f7;
+  border:1px solid #20242a1a;
+  border-radius:12px;
+  gap:2px;
+  width:max-content;
+  min-width:212px;
+  max-width:min(340px, calc(100vw - 24px));
+  max-height:min(52vh, 380px);
+  padding:6px;
+  display:grid;
+  position:absolute;
+  top:calc(100% + 10px);
+  left:50%;
+  z-index:1000;
+  transform:translateX(-50%);
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  box-shadow:0 18px 40px #20242a2b, 0 2px 6px #20242a1a;
+}
+/* 一条状态 = 左标签 + 右数值；没有数值的（进行中 / 已结束）只占一行文字。
+   行高 30px、内边距 4/12：比「管理」菜单项（10/16）更紧凑，因为这里可能有十来行，
+   按菜单项那种行高会把面板撑到 400px 以上，展开就盖住半块棋盘。 */
+.status-chip {
+  justify-content:space-between;
+  align-items:center;
+  color:#252b31;
+  border-radius:8px;
+  gap:14px;
+  min-height:30px;
+  padding:4px 12px;
+  font-size:var(--topbar-font);
+  font-weight:var(--topbar-weight);
+  line-height:1.3;
+  display:flex;
+}
+.status-chip-label {
+  color:#5b646c;
+  white-space:nowrap;
+}
+.status-chip-value {
+  color:#20242a;
+  white-space:nowrap;
+  font-weight:700;
+  font-variant-numeric:tabular-nums;
+}
+/* 第一梯队（状态 / 当前出手的人 / 出牌机会 / 牌库）：标签用深色、数值再加一档字重。
+   原来这里还有一条 2px 主题色细线（box-shadow:#226b7055）——每行都是圆角，
+   叠起来就是沿下拉左边缘的一串淡青「(」括号，看着像残留的绿条，已删掉。
+   区分梯队现在只靠字重和标签色，下拉里不再有任何绿/青色装饰。 */
+.status-chip.chip-primary .status-chip-label {
+  color:#20242a;
+}
+.status-chip.chip-primary .status-chip-value {
+  font-weight:800;
+}
+/* 房间码：整块浅青底 + 青色大字，是下拉里唯一「要念给别人听」的信息。
+   （原来还有一行 box-shadow:none 用来抵消 chip-primary 的左侧细线，线删了它也跟着删。） */
+.status-chip-code {
+  background:#e3f1ee;
+}
+.status-chip-code .status-chip-label,
+.status-chip-code .status-chip-value {
+  color:#195d62;
+}
+.status-chip-code .status-chip-value {
+  font-weight:900;
+  letter-spacing:.02em;
+}
+/* 专属房间号：和别处的房间码同一套金色（.room-code.reserved-room-code 的配色）。 */
+.status-chip-code.reserved-room-code .status-chip-value {
+  color:#b78208;
+}
+/* 徽章行（自定义 / 预设 / 决斗 / 算牌大战）：横排，放不下就折行。 */
+.status-chips {
+  flex-wrap:wrap;
+  align-items:center;
+  gap:4px;
+  padding:2px 12px 4px;
+  display:flex;
+}
+.status-chips .duel-badge {
+  border-radius:999px;
+  align-items:center;
+  min-height:22px;
+  padding:0 9px;
+  font-size:var(--topbar-font);
+  display:inline-flex;
+}
+/* 一行只放得下昵称：「当前」那一行的昵称后面还有 @用户名（renderPlayerName 里的 br + small），
+   会把行撑高一截，整段去掉。 */
+.status-menu-popover br,
+.status-menu-popover .username-tag {
+  display:none;
+}
 .btn {
-  min-height: 38px;
-  padding: 0 13px;
-  border-radius: 8px;
-  background: #e7dfd2;
-  color: #20242a;
-  border: 1px solid rgba(32, 36, 42, 0.1);
-  white-space: nowrap;
+  color:#20242a;
+  white-space:nowrap;
+  background:#e7dfd2;
+  border:1px solid #20242a1a;
+  border-radius:8px;
+  min-height:38px;
+  padding:0 13px;
 }
-
 .btn.primary {
-  background: #226b70;
-  color: #fff;
+  color:var(--primary-theme-contrast,#fff);
+  background:var(--primary-theme-color,#226b70);
 }
-
 .btn.warn {
-  background: #b63e32;
-  color: #fff;
+  color:#fff;
+  background:#b63e32;
 }
-
 .btn.danger {
-  background: #842b22;
-  color: #fff;
+  color:#fff;
+  background:#842b22;
 }
-
-.btn.ai,
-.action-btn.ai-recommended {
-  background: linear-gradient(135deg, #6d35a5, #8b4cc7);
-  border-color: #5a278d;
-  color: #fff;
-  box-shadow: 0 8px 20px rgba(91, 39, 141, 0.2);
+.btn.ai,.action-btn.ai-recommended {
+  color:#fff;
+  background:linear-gradient(135deg,#6d35a5,#8b4cc7);
+  border-color:#5a278d;
+  box-shadow:0 8px 20px #5b278d33;
 }
-
 .ai-advice-controls {
-  display: inline-flex;
-  align-items: stretch;
-  gap: 8px;
-  min-width: 0;
+  align-items:stretch;
+  gap:8px;
+  min-width:0;
+  display:inline-flex;
 }
-
 .ai-level-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding-left: 10px;
-  border: 1px solid rgba(91, 39, 141, 0.22);
-  border-radius: 8px;
-  background: #f3eafb;
-  color: #48226f;
-  font-size: 12px;
-  font-weight: 800;
+  color:#48226f;
+  background:#f3eafb;
+  border:1px solid #5b278d38;
+  border-radius:8px;
+  align-items:center;
+  gap:6px;
+  min-width:0;
+  padding-left:10px;
+  font-size:12px;
+  font-weight:800;
+  display:inline-flex;
 }
-
 .ai-level-label select {
-  min-height: 36px;
-  max-width: 150px;
-  border: 0;
-  border-left: 1px solid rgba(91, 39, 141, 0.2);
-  border-radius: 0 8px 8px 0;
-  background: #fff;
-  color: #20242a;
+  color:#20242a;
+  background:#fff;
+  border:0;
+  border-left:1px solid #5b278d33;
+  border-radius:0 8px 8px 0;
+  max-width:150px;
+  min-height:36px;
 }
-
 .ai-level-note {
-  align-self: center;
-  white-space: nowrap;
+  white-space:nowrap;
+  align-self:center;
 }
-
 .action-btn.ai-recommended {
-  order: -1;
+  order:-1;
 }
-
 .action-btn.ai-recommended strong {
-  margin-right: 8px;
-  padding-right: 8px;
-  border-right: 1px solid rgba(255, 255, 255, 0.45);
+  border-right:1px solid #ffffff73;
+  margin-right:8px;
+  padding-right:8px;
 }
-
 .status-ok {
-  color: #2f6f50;
-  font-weight: 800;
+  color:#2f6f50;
+  font-weight:800;
 }
-
 .btn.ghost {
-  background: transparent;
+  background:0 0;
 }
-
 .btn.ghost.danger {
-  border-color: rgba(132, 43, 34, 0.32);
-  background: #fff0ee;
-  color: #842b22;
+  color:#842b22;
+  background:#fff0ee;
+  border-color:#842b2252;
 }
-
+/* 对手席、棋盘、手牌。 */
 .layout {
-  display: grid;
-  grid-template-columns: 260px 1fr;
-  gap: 16px;
-  padding: 16px clamp(10px, 3vw, 28px);
-  min-height: 0;
-  overflow: hidden;
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:auto minmax(0,1fr) auto;
+  gap:12px 16px;
+  min-height:0;
+  padding:16px clamp(10px,3vw,28px);
+  display:grid;
+  overflow:hidden;
 }
-
+.layout>.opponents-row,
+.layout>.handbar {
+  grid-column:1/-1;
+}
 .request-notice {
-  min-width: 0;
-  margin: 10px clamp(10px, 3vw, 28px) 0;
-  padding: 10px 14px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  background: #fff0c7;
-  border: 1px solid #d5a840;
-  border-radius: 8px;
-  color: #5b4314;
+  color:#5b4314;
+  background:#fff0c7;
+  border:1px solid #d5a840;
+  border-radius:8px;
+  align-items:center;
+  gap:12px;
+  min-width:0;
+  margin:10px clamp(10px,3vw,28px) 0;
+  padding:10px 14px;
+  display:flex;
 }
-
 .request-notice span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  min-width:0;
+  overflow:hidden;
 }
-
 .request-notice .btn {
-  margin-left: auto;
+  margin-left:auto;
 }
-
 .panel {
-  border: 1px solid rgba(32, 36, 42, 0.12);
-  border-radius: 8px;
-  background: rgba(255, 252, 246, 0.84);
-  box-shadow: 0 14px 34px rgba(77, 69, 58, 0.08);
+  background:#fffcf6d6;
+  border:1px solid #20242a1f;
+  border-radius:8px;
+  box-shadow:0 14px 34px #4d453a14;
 }
-
-.sidebar {
-  padding: 12px;
-  align-self: stretch;
-  position: sticky;
-  top: 82px;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+#gameLogToggle, #closeGameLog { min-height:30px; padding:4px 9px; font-size:13px; }
+#gameLogToggle + h2 { margin-right:auto; }
+.log-panel {
+  position:fixed;
+  top:8px; left:8px;
+  transform:translate(-50%,-50%);
+  z-index:25;
+  background:#fffcf6;
+  width:min(340px,100vw - 16px);
+  height:min(410px,100dvh - 16px);
+  flex-direction:column;
+  min-height:0;
+  padding:12px;
+  display:flex;
+  overflow:hidden;
 }
-
+.log-panel[role="dialog"] { transform:none; }
 .section-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
-  color: #4a5259;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0;
+  color:#4a5259;
+  text-transform:uppercase;
+  letter-spacing:0;
+  justify-content:space-between;
+  align-items:center;
+  gap:8px;
+  margin-bottom:10px;
+  font-size:12px;
+  display:flex;
 }
-
-.player-list {
-  display: grid;
-  gap: 8px;
-  min-height: 0;
-  flex: 0 1 auto;
-  overflow-y: auto;
-}
-
 .player {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
-  align-items: center;
-  padding: 10px;
-  border-radius: 8px;
-  background: #fffaf2;
-  border: 1px solid rgba(32, 36, 42, 0.08);
+  background:#fffaf2;
+  border:1px solid #20242a14;
+  border-radius:8px;
+  grid-template-columns:1fr auto;
+  align-items:center;
+  gap:8px;
+  padding:10px;
+  display:grid;
 }
-
 .player.active {
-  box-shadow: inset 0 0 0 2px #226b70;
+  box-shadow:inset 0 0 0 2px #226b70;
 }
-
 .player.selectable {
-  cursor: pointer;
+  cursor:pointer;
 }
-
 .player.selectable:hover {
-  border-color: rgba(34, 107, 112, 0.45);
-  background: #f4fbf7;
+  background:#f4fbf7;
+  border-color:#226b7073;
 }
-
 .player.drawing {
-  animation: dealGlow 0.9s ease both;
+  animation:.9s both dealGlow;
 }
-
 .player small {
-  color: #6e777f;
+  color:#6e777f;
 }
-
 .player-main {
-  min-width: 0;
+  min-width:0;
 }
-
 .player-tools {
-  display: grid;
-  justify-items: end;
-  gap: 7px;
+  justify-items:end;
+  gap:7px;
+  display:grid;
 }
-
 .owner-badge {
-  display: inline-flex;
-  margin-left: 7px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: #dceeea;
-  color: #1d6468;
-  font-size: 10px;
-  font-weight: 900;
-  vertical-align: 2px;
+  color:#1d6468;
+  vertical-align:2px;
+  background:#dceeea;
+  border-radius:999px;
+  margin-left:7px;
+  padding:2px 6px;
+  font-size:10px;
+  font-weight:900;
+  display:inline-flex;
 }
-
 .role-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-left: 7px;
-  vertical-align: 2px;
+  vertical-align:2px;
+  align-items:center;
+  gap:5px;
+  margin-left:7px;
+  display:inline-flex;
 }
-
 .role-badges .owner-badge {
-  margin-left: 0;
+  margin-left:0;
 }
-
 .banker-badge {
-  display: inline-flex;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: #f4dfad;
-  color: #765414;
-  font-size: 10px;
-  font-weight: 900;
-  white-space: nowrap;
+  color:#765414;
+  white-space:nowrap;
+  background:#f4dfad;
+  border-radius:999px;
+  padding:2px 6px;
+  font-size:10px;
+  font-weight:900;
+  display:inline-flex;
 }
-
 .player-kick {
-  padding: 4px 7px;
-  border: 1px solid rgba(151, 57, 45, 0.25);
-  border-radius: 6px;
-  background: #fff0ec;
-  color: #913b31;
-  font-size: 11px;
-  font-weight: 800;
+  color:#913b31;
+  background:#fff0ec;
+  border:1px solid #97392d40;
+  border-radius:6px;
+  padding:4px 7px;
+  font-size:11px;
+  font-weight:800;
 }
-
 .player-kick:hover {
-  background: #fbded7;
+  background:#fbded7;
 }
-
+/* 对手席固定单行。宽度不足时横向滚动，保留手牌数和步数的空间。 */
+.opponents-row {
+  flex-wrap:nowrap;
+  justify-content:safe center;
+  overflow-x:auto;
+  align-items:stretch;
+  gap:10px;
+  min-width:0;
+  display:flex;
+}
+.opponents-row>.player {
+  flex:1 1 0;
+  min-width:154px;
+  max-width:288px;
+}
+/* 席位卡内部：宽度不够时文字省略，而不是把卡片顶宽或者换行。 */
+.opponents-row .player-main {
+  overflow:hidden;
+}
+.opponents-row .player-main br {
+  display:none;
+}
+.opponents-row .user-name {
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  vertical-align:bottom;
+  max-width:100%;
+  overflow:hidden;
+  display:inline-block;
+}
+.opponents-row .player-main small {
+  font-size:12px;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  overflow:hidden;
+  display:block;
+}
+/* 我（admin）那条紧凑卡：现在渲染在手牌区内部的标题栏（.hand-head）里，不再单独占 .layout 的一行。
+   下面两条是它「自成一格」时的兜底：水平居中、限宽。 */
+.self-seat {
+  justify-content:center;
+  min-width:0;
+  display:flex;
+}
+.self-seat>.player {
+  width:clamp(240px,26vw,480px);
+}
+/* 手牌区标题栏和热座归属说明各自居中。 */
+.hand-head {
+  flex-wrap:wrap;
+  justify-content:center;
+  align-items:center;
+  gap:8px 12px;
+  min-width:0;
+  margin-bottom:8px;
+  display:flex;
+}
+.hand-head .self-seat {
+  justify-content:center;
+}
+.enough-controls {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  font-size:14px;
+  color:#226b70;
+}
+.enough-controls select { width:auto; min-height:36px; padding:4px 8px; }
+.hand-layout .enough-disabled {
+  opacity:.4;
+  filter:grayscale(1);
+  cursor:not-allowed;
+  pointer-events:none;
+}
+.hand-layout .enough-selected {
+  outline:3px solid #16857d;
+  outline-offset:2px;
+}
+/* 标题栏里的席位卡按内容收窄：不再吃 clamp(240px,26vw,480px) 那一档宽度，
+   否则宽屏上它会撑到 480px，居中就变成一整条横贯屏幕的长条了。 */
+.hand-head .self-seat>.player {
+  width:auto;
+  max-width:100%;
+  min-width:0;
+}
+.hand-head-note {
+  color:#6e777f;
+  text-align:center;
+  flex:0 0 100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  font-size:12px;
+}
+.self-player {
+  background:#f6fcf9;
+  box-shadow:inset 0 0 0 1px #226b7038;
+}
+/* 紧凑单行：昵称 + 手牌 N · 积分 M（联机房间里才有托管 / 退出按钮，内联在右端）。
+   高度从原来四行多的 ~120px 压到 44px 上下，让出来的高度归手牌区。 */
+.self-player.compact {
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:center;
+  gap:12px;
+  padding:6px 14px;
+  display:flex;
+}
+.self-meta {
+  color:#4a5259;
+  white-space:nowrap;
+  font-size:12px;
+}
+.self-player.compact .player-tools {
+  display:flex;
+  gap:6px;
+}
+/* 紧凑卡只留昵称：@用户名 那一行（renderPlayerName 里的 br + small）只会再撑出一行。 */
+.self-seat br,
+.self-seat .username-tag {
+  display:none;
+}
 .room-exit {
-  min-height: 38px;
-  padding: 0 13px;
-  font-size: 13px;
+  min-height:38px;
+  padding:0 13px;
+  font-size:13px;
 }
-
 .room-edit-trigger {
-  border-color: rgba(34, 107, 112, 0.26);
-  background: #e3f1ee;
-  color: #195d62;
-  font-weight: 800;
+  color:#195d62;
+  background:#e3f1ee;
+  border-color:#226b7042;
+  font-weight:800;
 }
-
+/* 只剩「空席位」那张占位卡在用（红色 = 这个席位没人/没连上）；
+   在线绿点（.status-dot.online）随席位卡改版一起删掉了——卡上本来就有「在线/离线」文字。 */
 .status-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-  background: #b63e32;
+  background:#b63e32;
+  border-radius:999px;
+  width:10px;
+  height:10px;
 }
-
-.status-dot.online {
-  background: #2f8d5b;
-}
-
-.main {
-  min-width: 0;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 14px;
-  min-height: 0;
-}
-
-.room-panel {
-  padding: 8px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 0;
-}
-
+/* 房间码：原来在 .room-identity-row 里，现在是对局状态标签里的第一个标签。 */
 .room-code {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  font-size: 20px;
-  line-height: 1.2;
-  letter-spacing: 0;
+  letter-spacing:0;
+  flex:none;
+  align-items:center;
+  font-size:20px;
+  line-height:1.2;
+  display:inline-flex;
 }
-
 .room-code.reserved-room-code {
-  color: #b78208;
-  text-shadow: 0 1px 0 #fff4c9;
+  color:#b78208;
+  text-shadow:0 1px #fff4c9;
 }
-
-.room-identity-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.room-panel .section-title {
-  margin-bottom: 4px;
-}
-
-.room-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-
-.room-stats span {
-  display: inline-flex;
-  min-height: 24px;
-  align-items: center;
-  padding: 3px 8px;
-  border-radius: 8px;
-  background: #f0e8dc;
-  color: #39424a;
-  font-size: 12px;
-}
-
 .muted {
-  color: #69727b;
-  font-size: 13px;
+  color:#69727b;
+  font-size:13px;
 }
-
 .duel-hint {
-  color: #d92121;
-  font-size: 13px;
-  margin: 8px 0 4px;
-  font-weight: 600;
+  color:#d92121;
+  margin:8px 0 4px;
+  font-size:13px;
+  font-weight:600;
 }
-
 .duel-hint.cooldown-hint {
-  color: #d92121;
+  color:#d92121;
 }
-
 .duel-badge {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  background: #d92121;
-  color: #fff;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 4px;
-  line-height: 1;
-  white-space: nowrap;
+  color:#fff;
+  white-space:nowrap;
+  background:#d92121;
+  border-radius:4px;
+  flex:none;
+  align-items:center;
+  padding:2px 8px;
+  font-size:12px;
+  font-weight:700;
+  line-height:1;
+  display:inline-flex;
 }
-
 .duel-badge.custom-mode-badge {
-  background: #5364b5;
+  background:#5364b5;
 }
-
 .duel-badge.custom-preset-badge {
-  background: #5f6d7a;
+  background:#5f6d7a;
 }
-
 .duel-badge.card-war-badge {
-  background: #8a5a00;
+  background:#8a5a00;
 }
-
 .room-problem-list {
-  margin: 4px 0 0;
-  padding-left: 20px;
-  color: #d92121;
-  font-size: 13px;
-  font-weight: 600;
-  display: grid;
-  gap: 4px;
+  color:#d92121;
+  gap:4px;
+  margin:4px 0 0;
+  padding-left:20px;
+  font-size:13px;
+  font-weight:600;
+  display:grid;
 }
-
 .exchange-wait-modal {
-  text-align: center;
+  text-align:center;
 }
-
 .exchange-wait-modal p {
-  margin: 6px 0;
+  margin:6px 0;
 }
-
 .setup {
-  padding: 16px;
-  display: grid;
-  gap: 12px;
+  gap:12px;
+  padding:16px;
+  display:grid;
 }
-
 .setup-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(120px, 1fr));
-  gap: 10px;
-  align-items: start;
+  grid-template-columns:repeat(4,minmax(120px,1fr));
+  align-items:start;
+  gap:10px;
+  display:grid;
 }
-
-/* This pair intentionally stays side-by-side on phones: choosing a number type
-   and then its value is one compact decision. */
 .room-code-controls {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-  gap: 10px;
-  align-items: start;
+  grid-column:1/-1;
+  grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);
+  align-items:start;
+  gap:10px;
+  display:grid;
 }
-
 .field {
-  display: grid;
-  gap: 5px;
+  gap:5px;
+  display:grid;
 }
-
 .field label {
-  font-size: 12px;
-  color: #58616a;
+  color:#58616a;
+  font-size:12px;
 }
-
-.field input,
-.field select {
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 38px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(32, 36, 42, 0.16);
-  background: #fffdf8;
+.field input,.field select {
+  background:#fffdf8;
+  border:1px solid #20242a29;
+  border-radius:8px;
+  width:100%;
+  min-width:0;
+  max-width:100%;
+  min-height:38px;
+  padding:8px 10px;
 }
-
 .board {
-  display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  gap: 14px;
-  min-height: 0;
-  height: 100%;
+  grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);
+  gap:14px;
+  height:100%;
+  min-height:0;
+  display:grid;
 }
-
 .zone {
-  min-height: 0;
-  padding: 12px;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  overflow: hidden;
+  position:relative;
+  grid-template-rows:auto minmax(0,1fr);
+  min-height:0;
+  padding:12px;
+  display:grid;
+  overflow:hidden;
 }
-
+/* 与实际牌区共用第二行的裁剪边界，不参与物理引擎的实体枚举。 */
+.removal-fx {
+  position:absolute;
+  grid-area:2 / 1 / 3 / 2;
+  inset:0;
+  overflow:hidden;
+  pointer-events:none;
+  z-index:1;
+}
+.removal-fx .sweep-card {
+  position:absolute;
+  top:0;
+  box-shadow:0 -16px 25px #39b5df4d;
+}
+.ion-gray-wipe {
+  position:absolute;
+  inset:0;
+  -webkit-backdrop-filter:grayscale(1);
+  backdrop-filter:grayscale(1);
+}
+/* 窄屏棋盘按内容定高，最后一组移除后也要留住退场前的空间。 */
+@media (width<=900px) {
+  .zone > .card-grid {
+    grid-area:2 / 1 / 3 / 2;
+  }
+  .removal-fx {
+    position:relative;
+    min-height:var(--exit-height);
+  }
+}
 .zone-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
+  justify-content:space-between;
+  align-items:center;
+  gap:8px;
+  margin-bottom:10px;
+  display:flex;
 }
-
 .zone-head h2 {
-  margin: 0;
-  font-size: 16px;
+  margin:0;
+  font-size:16px;
 }
-
 .zone-head span {
-  color: #69727b;
-  font-size: 12px;
+  color:#69727b;
+  font-size:12px;
 }
-
 .card-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-content: flex-start;
-  align-items: flex-start;
-  min-height: 0;
-  overflow: auto;
+  flex-wrap:wrap;
+  align-content:flex-start;
+  align-items:flex-start;
+  gap:8px;
+  min-height:0;
+  display:flex;
+  overflow:auto;
 }
+/* 溶液区（物理漂移层）——这一条的存在意义是「高度不能由内容决定」。
+   物理引擎接管时会把容器改成 relative/block、把每张牌改成 position:absolute，
+   牌一旦脱离文档流就**不再撑开容器**：
+     · 窄屏（≤900px，.shell 是 height:auto、.layout 的 1fr 行退化成按内容算）时，
+       .zone 的 minmax(0,1fr) 行高度 = 内容高度 = 0 → 溶液区整个塌掉消失；
+     · 宽屏也会因为「先量到被压扁的容器尺寸」让牌全挤在一行里。
+   所以这里给它一条不依赖内容的高度下限，并让它吃满 .zone 的 1fr 行：
+     height:100%  宽屏时 .zone 的行是 minmax(0,1fr)（确定高度），吃满它；
+     min-height   行高退化成 auto 时的兜底：永远留出一块放得下两排牌的地方；
+     flex:1       今天 .zone 是 grid（这条不生效），万一以后换成 flex，它能顶上去；
+     overflow:auto 物理关掉时退回「折行 + 滚动」，牌再多也只是滚动，不会被裁掉。
+   min-height 取 clamp(150px,26vh,200px) 而不是写死 200px：写死会在「窗口很矮」
+   （比如 700px 高的笔记本）时把溶液区撑出面板、被 .zone 的 overflow:hidden 裁掉一截；
+   26vh 让下限跟着窗口高度走，200px 是上限——正常高度下算出来正好就是 200px。
+   物理到底开不开由 physics.ts 的 planSolutionMotion 裁决，规则只有一条阈值：
+     牌总面积 w × h × N > 容器面积 W × H × 0.6 —— 超过就立刻停 rAF、退回普通换行排列；
+     没超就开（手机端也一样，不看屏幕宽度）。
+   跟这条 CSS 无关：这条只保证「关掉时它也是一块正经区域」。
+   溶液区的牌和这块容器无关：
+   牌宽由 physics.ts 的 solutionCardSize() 按牌数算（电脑基准 72 / 手机基准 56，
+   N > 10 时 ×10/N，下限 40；高 = 宽 × 1.4），容器再窄也只是让物理不接管、牌折行滚动。 */
+.solution-zone {
+  flex:1;
+  height:100%;
+  min-height:clamp(150px,26vh,200px);
+  overflow:auto;
+}
+/* ═══ 卡牌尺寸：JS 算好 → CSS 变量 → 元素 ═══════════════════════════════════════════
+   两个区域各有一个来源，都不在 CSS 里：
+     手牌：app.ts 的 updateCardSizes() 按窗口宽度写 --hand-card-w/h
+           手机（< 768px）76×106、电脑（≥ 768px）72×100
+     溶液区：physics.ts 的 solutionCardSize() 按**牌数**写 --sol-card-size
+           电脑基准 72px、手机基准 56px；N > 10 时 × (10 / N)，下限 40px
+           高 = 宽 × 1.4（就是 physics.ts 里的 SOL_ASPECT）
+   这里只做两件事，不再有任何 clamp / vw / 媒体查询参与尺寸：
+     1. 把区域里的 --card-width / --card-height 映射到对应那一套变量 ——
+        牌内的化学式 / 种类 / 角标 / 留白 / 色条全是 calc(var(--card-width) × 系数)，
+        映射之后字号自动跟着牌宽等比缩放；
+     2. 在该区域的牌上直接写 width / height: var(...)，让「牌多大」在 CSS 里一眼可见。
 
+   生成物区 .products-zone 两档：单张 50-64px、组内 40-56px（不再有固定的迷你尺寸，见那两条规则）。
+
+   物理边界不需要跟着改：physics.ts 不缓存任何牌宽高，每帧对每张牌 getBoundingClientRect()
+   实测真实宽高、对容器读 clientWidth/clientHeight 再算 AABB —— JS 把变量改成多少，边界就是多少。
+   窗口 resize 时 app.ts 会重跑 updateCardSizes() 并重新挂载物理（见 handleCardSizeResize）。 */
+.hand-area {
+  --card-width:var(--hand-card-w);
+  --card-height:var(--hand-card-h);
+}
+/* 手牌：宽高直接吃 :root 上的那两个变量（updateCardSizes 写的就是它们）。
+   flex:0 0 auto 是为了让宽度完全由变量说了算，不被 flex-shrink 压窄。 */
+.hand-area .card {
+  width:var(--hand-card-w);
+  height:var(--hand-card-h);
+  flex:0 0 auto;
+}
+/* 溶液区（物理区）：宽由牌数决定，高固定 1.4 倍 —— 和手牌完全无关。
+   --sol-card-size 是 physics.ts 每次挂载时写到这个容器上的行内变量。 */
+.solution-zone {
+  --card-width:var(--sol-card-size);
+  --card-height:calc(var(--sol-card-size) * 1.4);
+}
+.solution-zone .card {
+  width:var(--card-width);
+  height:var(--card-height);
+}
+/* 生成物区：牌宽 clamp(50px, 4vw, 64px)（手机窄屏落到 50、桌面 4vw、超宽封顶 64），高 = 宽 × 1.4，
+   和溶液区同一套比例。原来写死的 46×64 是「生成物是面板里嵌套的小牌、怕挤爆」时代留下的迷你尺寸，
+   代价是牌面文字根本看不清 —— 现在由外框撑开 + 区域滚动来吸收，牌不再为容器让路。
+   这里**没有任何** transform: scale()、也没有 --card-size，尺寸只由下面三条变量决定。 */
+.products-zone {
+  --product-card-size:clamp(50px, 4vw, 64px);
+  --card-width:var(--product-card-size);
+  --card-height:calc(var(--product-card-size) * 1.4);
+  min-width:0;
+}
+/* 生成物区的牌不许被 flex 压窄：宁可换行 / 滚动，也不缩水（要撑开的是外框，不是牌）。 */
+.products-zone .card {
+  flex:0 0 auto;
+}
+/* 牌内派生的三个量：**声明在牌自己身上**，于是 var(--card-width) 的替换发生在牌这颗元素上，
+   自动取到它所在区域的值（手牌 72-76px、溶液区 40-80px、生成物区 50-64px）。
+   挂在 :root 上会被固化成某一个尺码，怎么改区域都传不下来。
+     --card-font      牌内基准字号：宽 × .2
+     --card-inset     牌面左右留白（化学式 / 种类小字共用）：宽 × .075，
+                      写死 8px 的话 46px 的牌只剩 30px 放化学式，SiO₃²⁻ 就得折行
+     --card-top-bar   顶部分类色条厚度：宽 × .066（72px 的牌上 4.8px） */
+.card,.card-stack {
+  --card-font:calc(var(--card-width) * .2);
+  --card-inset:calc(var(--card-width) * .075);
+  --card-top-bar:calc(var(--card-width) * .066);
+}
+/* 卡牌本体：宽高默认吃所在区域的 --hand-card-w / --sol-card-size 等变量
+   （见 .hand-area .card / .solution-zone .card 两条；不在任何区域里的牌才用 :root 别名）。
+   牌里每一个文字元素的字号都写成「牌宽 × 系数」的 calc，
+   不继承、不写死 px，所以 76px 的手机手牌、72px 的电脑溶液区牌、50-64px 的生成物区牌上，
+   化学式 / 种类 / 角标 / 摞牌计数全部严格等比、不会撑爆牌面；
+   em 只留在 sub / sup 这类需要相对父级的行内元素上。
+   系数换算（以牌宽为基准；溶液区牌宽随牌数在 40-72px 之间变，字号链自动跟着变，不用改任何一条 calc）：
+     化学式  .224  → 72px 牌 16.1px、56px 牌 12.5px、50px 牌 11.2px、40px 牌 9.0px（最长 SiO₃²⁻ 单行放得下）
+     种类    .14   → 72px 牌 10.1px、56px 牌 7.8px、40px 牌 5.6px
+     角标    .12   → 72px 牌 8.6px、56px 牌 6.7px、40px 牌 4.8px
+     摞牌计数 .15   → 72px 牌 10.8px、56px 牌 8.4px、40px 牌 6.0px
+   溶液区牌多时会缩到 40px：化学式 9px 还认得出，种类 / 角标只是牌面纹理。
+   要改生成物区只动两条：.products-zone（单张 50-64px）和 .product .card-grid（组内 40-56px，
+   化学式系数单独提到 .26，因为那一档牌最小）。 */
 .card {
-  position: relative;
-  width: 76px;
-  height: 96px;
-  min-height: 96px;
-  border-radius: 8px;
-  padding: 9px 8px;
-  border: 1px solid rgba(32, 36, 42, 0.16);
-  background: #fff;
-  color: #20242a;
-  display: grid;
-  align-content: space-between;
-  gap: 6px;
-  box-shadow: 0 8px 18px rgba(32, 36, 42, 0.08);
+  color:#20242a;
+  background:#fff;
+  border:1px solid #20242a29;
+  border-radius:8px;
+  align-content:space-between;
+  gap:6px;
+  width:var(--card-width);
+  height:var(--card-height);
+  min-height:var(--card-height);
+  font-size:var(--card-font);
+  padding:calc(var(--card-width) * .118) var(--card-inset);
+  display:grid;
+  position:relative;
+  box-shadow:0 8px 18px #20242a14;
 }
-
 .uranium-life {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  padding: 2px 4px;
-  border-radius: 4px;
-  background: #20242a;
-  color: #fff;
-  font-size: 9px;
-  font-weight: 750;
-  line-height: 1;
-  white-space: nowrap;
+  color:#fff;
+  white-space:nowrap;
+  background:#20242a;
+  border-radius:4px;
+  padding:calc(var(--card-width) * .026) calc(var(--card-width) * .052);
+  font-size:calc(var(--card-width) * .12);
+  font-weight:750;
+  line-height:1;
+  position:absolute;
+  top:calc(var(--card-width) * .065);
+  right:calc(var(--card-width) * .065);
 }
-
+/* 同名牌摞成一叠：整摞宽度、后面几层的尺寸、错位间距全部从 --card-width / --card-height 推，
+   牌变小摞也跟着小，不会出现「摞比单张矮一截 / 露出白边」。
+   --stack-dx = 牌宽 × .156（76px 牌上是原来的 12px）。 */
 .card-stack {
-  --stack-dx: 12px;
-  position: relative;
-  display: block;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  margin: 0;
-  font: inherit;
-  cursor: pointer;
-  width: calc(76px + (var(--stack-size, 1) - 1) * var(--stack-dx));
-  height: 96px;
-  min-height: 96px;
-  flex: 0 0 auto;
+  --stack-dx:calc(var(--card-width) * .156);
+  font:inherit;
+  cursor:pointer;
+  width:calc(var(--card-width) + (var(--stack-size,1) - 1) * var(--stack-dx));
+  background:0 0;
+  border:0;
+  flex:none;
+  height:var(--card-height);
+  min-height:var(--card-height);
+  margin:0;
+  padding:0;
+  display:block;
+  position:relative;
 }
-
 .card-stack .stack-layer {
-  position: absolute;
-  left: calc(var(--layer) * var(--stack-dx));
-  top: 0;
-  z-index: calc(20 - var(--layer));
-  width: 76px;
-  height: 96px;
-  border-radius: 8px;
-  border: 1px solid rgba(32, 36, 42, 0.16);
-  background: #fff;
-  box-shadow: 0 8px 18px rgba(32, 36, 42, 0.08);
+  left:calc(var(--layer) * var(--stack-dx));
+  z-index:calc(20 - var(--layer));
+  background:#fff;
+  border:1px solid #20242a29;
+  border-radius:8px;
+  width:var(--card-width);
+  height:var(--card-height);
+  position:absolute;
+  top:0;
+  box-shadow:0 8px 18px #20242a14;
 }
-
 .card-stack.cation .stack-layer {
-  border-top: 5px solid #b63e32;
+  border-top:var(--card-top-bar) solid #b63e32;
 }
-
 .card-stack.anion .stack-layer {
-  border-top: 5px solid #226b70;
+  border-top:var(--card-top-bar) solid #226b70;
 }
-
 .card-stack.function .stack-layer {
-  border-top: 5px solid #6b5aa9;
+  border-top:var(--card-top-bar) solid #6b5aa9;
 }
-
 .card-stack.special .stack-layer {
-  border-top: 5px solid #c6972f;
+  border-top:var(--card-top-bar) solid #c6972f;
 }
-
 .card-stack .stack-top {
-  position: absolute;
-  left: 0;
-  top: 0;
-  z-index: 21;
-  cursor: pointer;
-  text-align: left;
+  z-index:21;
+  cursor:pointer;
+  text-align:left;
+  position:absolute;
+  top:0;
+  left:0;
 }
-
+/* 摞牌左上角的「3×」计数：.card-stack 自己 font:inherit，父级字号和牌没关系，
+   所以这里必须显式按牌宽算，否则牌缩小了计数还会是 16px 的 em 结果。 */
 .card-stack .stack-count {
-  position: absolute;
-  top: 3px;
-  left: 6px;
-  z-index: 22;
-  font-size: 11px;
-  font-weight: 850;
-  color: #20242a;
-  line-height: 1.2;
-  pointer-events: none;
+  z-index:22;
+  color:#20242a;
+  pointer-events:none;
+  font-size:calc(var(--card-width) * .15);
+  font-weight:850;
+  line-height:1.2;
+  position:absolute;
+  top:calc(var(--card-width) * .04);
+  left:calc(var(--card-width) * .078);
 }
-
 .card.selected {
-  box-shadow: inset 0 0 0 2px #20242a, 0 8px 18px rgba(32, 36, 42, 0.08);
+  box-shadow:inset 0 0 0 2px #20242a,0 8px 18px #20242a14;
 }
-
 .card.same-card-hint {
-  outline: 2px solid #9aa3aa;
-  outline-offset: 0;
+  outline-offset:0;
+  outline:2px solid #9aa3aa;
 }
-
-.card.ai-opening-suggestion:not(.selected) {
-  outline: 2px solid #8b4cc7;
-  outline-offset: 0;
-  box-shadow: 0 0 0 3px rgba(139, 76, 199, 0.16), 0 8px 18px rgba(32, 36, 42, 0.08);
+/* AI 建议的紫色边缘：开局换牌弹窗里的建议牌（.ai-opening-suggestion）和手牌上被推荐的那张
+   （.ai-suggested，由 app.ts 的 aiSuggestedCardClass 决定）共用同一套紫色，只在这里定义一次。
+   .card-stack 是整摞牌那个按钮（同名牌堆叠时框住整叠），它自己不会是 .selected，所以不加 :not。 */
+.card.ai-opening-suggestion:not(.selected),.card.ai-suggested:not(.selected),.card-stack.ai-suggested {
+  border-radius:8px;
+  outline-offset:0;
+  outline:2px solid #8b4cc7;
+  box-shadow:0 0 0 3px #8b4cc729,0 8px 18px #20242a14;
 }
-
-.filter-card {
-  border-top: 5px solid #20242a;
+/* 可反应 / 可出手牌高亮：哪些牌带这个类由 app.ts 的 playableHandCards 决定，
+   总开关是 localStorage.ionStormLegalHighlight。
+   做法是主题色外发光 + 缓慢呼吸，浅色背景上也能一眼挑出来，刻意不用纯白边框。
+   发光画在 ::after 上而不是直接改 .card 的 box-shadow，所以和 .selected 的内描边、
+   .same-card-hint 的灰框、.ai-suggested 的紫框、.dealing-card 的入场动画都不会互相覆盖。
+   轮廓色混了 20% 墨色（#20242a 是牌面正文色），用户把主题色改成接近白色时边框依然看得见。
+   .card 是 button + display:grid，伪元素绝对定位后不参与栅格，纯粹是画出来的一圈光。 */
+.card-playable-highlight::after {
+  content:"";
+  pointer-events:none;
+  border-radius:8px;
+  position:absolute;
+  inset:0;
+  z-index:30;
+  /* 静态兜底：不支持 color-mix 的浏览器（Chrome < 111）会把下面 keyframes 里那条 box-shadow
+     整条丢弃，于是停在这条上——仍然是主题色双环 + 一层墨色淡晕，只是不呼吸。 */
+  box-shadow:0 0 0 2px var(--primary-theme-color,#226b70),0 0 0 calc(var(--card-width) * .1) #20242a1f;
+  animation:card-playable-breathe 1.9s ease-in-out infinite;
 }
-
+@keyframes card-playable-breathe {
+  0%,100% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--primary-theme-color,#226b70) 80%, #20242a),
+      0 0 calc(var(--card-width) * .16) color-mix(in srgb, var(--primary-theme-color,#226b70) 42%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--primary-theme-color,#226b70) 92%, #20242a),
+      0 0 calc(var(--card-width) * .3) calc(var(--card-width) * .02) color-mix(in srgb, var(--primary-theme-color,#226b70) 64%, transparent);
+  }
+}
+/* 系统开了「减少动效」时保留静态发光，只停呼吸。 */
+@media (prefers-reduced-motion: reduce) {
+  .card-playable-highlight::after {
+    animation:none;
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--primary-theme-color,#226b70) 88%, #20242a),
+      0 0 calc(var(--card-width) * .24) color-mix(in srgb, var(--primary-theme-color,#226b70) 56%, transparent);
+  }
+}
+/* 牌面化学式：字号 = 牌宽 × .224（改造前 76px 牌上的 17px 与它同比例），
+   左右留白吃 --card-inset，牌缩小时间距一起收窄，最长的那几个离子式不会折行。
+   垂直位置仍按自己的字号上移（-.8235em），所以小牌上化学式也稳稳压在牌的上半部。 */
 .card .formula {
-  position: absolute;
-  top: 50%;
-  left: 8px;
-  right: 8px;
-  transform: translateY(calc(-50% - 14px));
-  text-align: center;
-  font-weight: 850;
-  font-size: 17px;
-  line-height: 1.12;
-  word-break: break-word;
+  text-align:center;
+  word-break:break-word;
+  font-size:calc(var(--card-width) * .224);
+  font-weight:850;
+  line-height:1.12;
+  position:absolute;
+  top:50%;
+  left:var(--card-inset);
+  right:var(--card-inset);
+  transform:translateY(calc(-50% - .8235em));
 }
-
-.card .formula sub,
-.card .formula sup,
-.action-btn sub,
-.action-btn sup {
-  font-size: 0.68em;
-  line-height: 0;
+.card .formula sub,.card .formula sup,.action-btn sub,.action-btn sup {
+  font-size:.68em;
+  line-height:0;
 }
-
-.card .formula sup,
-.action-btn sup {
-  vertical-align: super;
+.card .formula sup,.action-btn sup {
+  vertical-align:super;
 }
-
-.card .formula sub,
-.action-btn sub {
-  vertical-align: sub;
+.card .formula sub,.action-btn sub {
+  vertical-align:sub;
 }
-
 .card .kind {
-  position: absolute;
-  bottom: 8px;
-  left: 8px;
-  right: 8px;
-  text-align: center;
-  font-size: 11px;
-  color: #5f6971;
+  text-align:center;
+  color:#5f6971;
+  font-size:calc(var(--card-width) * .14);
+  position:absolute;
+  bottom:calc(var(--card-width) * .1);
+  left:var(--card-inset);
+  right:var(--card-inset);
 }
-
 .card.cation {
-  border-top: 5px solid #b63e32;
+  border-top:var(--card-top-bar) solid #b63e32;
 }
-
 .card.anion {
-  border-top: 5px solid #226b70;
+  border-top:var(--card-top-bar) solid #226b70;
 }
-
 .card.function {
-  border-top: 5px solid #6b5aa9;
+  border-top:var(--card-top-bar) solid #6b5aa9;
 }
-
 .card.special {
-  border-top: 5px solid #c6972f;
+  border-top:var(--card-top-bar) solid #c6972f;
 }
-
+/* 牌背：联机快照的 __hidden__ 占位牌。
+   原来是一块 #20242a 的纯色底，现在换成图片。background-origin 默认是 padding-box、background-clip
+   默认是 border-box，所以背景会从 padding 边缘一直铺到边框下面，9px 8px 的内边距不会把图片内缩掉；
+   图片本身被 .card 的 border-radius:8px（见 .card 那条）裁掉圆角外的部分，不会溢出。
+   颜色值只是图片加载失败时的兜底。图片路径由 vite.config.ts 的 publicDir 指向 src/client/Public。 */
 .card.hidden {
-  background: #20242a;
-  color: transparent;
-  border-top-color: #20242a;
+  color:#0000;
+  background:#20242a url("/Card-back.png") center / cover no-repeat;
 }
-
 .card.custom-ion {
-  border-top: 5px solid var(--card-top-color, #b63e32);
+  border-top:var(--card-top-bar) solid var(--card-top-color,#b63e32);
 }
-
 .card.custom-operation {
-  border-top: 5px solid var(--card-top-color, #6b5aa9);
+  border-top:var(--card-top-bar) solid var(--card-top-color,#6b5aa9);
 }
-
 .card.custom-special {
-  border-top: 5px solid var(--card-top-color, #c6972f);
+  border-top:var(--card-top-bar) solid var(--card-top-color,#c6972f);
 }
-
 .card.custom-generic {
-  border-top: 5px solid var(--card-top-color, #8a8f98);
+  border-top:var(--card-top-bar) solid var(--card-top-color,#8a8f98);
 }
-
 .card-stack.custom-ion .stack-layer {
-  border-top: 5px solid var(--card-top-color, #b63e32);
+  border-top:var(--card-top-bar) solid var(--card-top-color,#b63e32);
 }
-
 .card-stack.custom-operation .stack-layer {
-  border-top: 5px solid var(--card-top-color, #6b5aa9);
+  border-top:var(--card-top-bar) solid var(--card-top-color,#6b5aa9);
 }
-
 .card-stack.custom-special .stack-layer {
-  border-top: 5px solid var(--card-top-color, #c6972f);
+  border-top:var(--card-top-bar) solid var(--card-top-color,#c6972f);
 }
-
 .card-stack.custom-generic .stack-layer {
-  border-top: 5px solid var(--card-top-color, #8a8f98);
+  border-top:var(--card-top-bar) solid var(--card-top-color,#8a8f98);
 }
-
 .card-badges {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  z-index: 23;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 3px;
-  pointer-events: none;
+  z-index:23;
+  pointer-events:none;
+  flex-direction:column;
+  align-items:flex-end;
+  gap:calc(var(--card-width) * .04);
+  display:flex;
+  position:absolute;
+  top:calc(var(--card-width) * .065);
+  right:calc(var(--card-width) * .065);
 }
-
-.card-badges .card-badge,
-.card-badges .uranium-life {
-  position: static;
-  padding: 2px 4px;
-  border-radius: 4px;
-  background: #20242a;
-  color: #fff;
-  font-size: 9px;
-  font-weight: 750;
-  line-height: 1;
-  white-space: nowrap;
+.card-badges .card-badge,.card-badges .uranium-life {
+  color:#fff;
+  white-space:nowrap;
+  background:#20242a;
+  border-radius:4px;
+  padding:calc(var(--card-width) * .026) calc(var(--card-width) * .052);
+  font-size:calc(var(--card-width) * .12);
+  font-weight:750;
+  line-height:1;
+  position:static;
 }
-
 .card-description-bubble {
-  position: fixed;
-  z-index: 140;
-  width: max-content;
-  max-width: min(280px, calc(100vw - 16px));
-  padding: 9px 11px;
-  border: 1px solid rgba(32, 36, 42, 0.2);
-  border-radius: 9px;
-  background: #20242a;
-  color: #fff;
-  box-shadow: 0 12px 30px rgba(32, 36, 42, 0.28);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.45;
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  pointer-events: none;
+  z-index:140;
+  color:#fff;
+  text-align:left;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  pointer-events:none;
+  background:#20242a;
+  border:1px solid #20242a33;
+  border-radius:9px;
+  width:max-content;
+  max-width:min(280px,100vw - 16px);
+  padding:9px 11px;
+  font-size:13px;
+  font-weight:600;
+  line-height:1.45;
+  position:fixed;
+  box-shadow:0 12px 30px #20242a47;
 }
-
 .card-description-bubble[hidden] {
-  display: none;
+  display:none;
 }
-
-.card.has-description[aria-disabled="true"],
-.card-stack.has-description {
-  cursor: help;
+.card-action-flyout {
+  z-index:26;
+  color:#fff;
+  background:#20242a;
+  border:1px solid #20242a33;
+  border-radius:12px;
+  gap:10px;
+  width:max-content;
+  max-width:min(330px,100vw - 20px);
+  padding:10px;
+  display:flex;
+  position:absolute;
+  top:0;
+  left:0;
+  box-shadow:0 16px 38px #20242a52;
 }
-
+.card-action-flyout[hidden] {
+  display:none;
+}
+/* 合法操作列表：按钮进窗后要反过来配色——.action-btn 本身是深底，压在同为深底的窗上会看不见。
+   .action-btn.ai-recommended 只设 order:-1，这里是 flex 列，AI 建议自然排到最上面。 */
+.card-action-flyout .flyout-actions {
+  flex-direction:column;
+  gap:6px;
+  max-height:calc(100dvh - 44px);
+  min-width:0;
+  display:flex;
+  overflow:hidden auto;
+}
+.card-action-flyout .flyout-actions .action-btn {
+  color:#fff;
+  background:#ffffff1a;
+  border:1px solid #ffffff29;
+  font-size:13px;
+}
+.card-action-flyout .flyout-actions .action-btn:hover,.card-action-flyout .flyout-actions .action-btn:focus-visible {
+  background:#ffffff2e;
+}
+/* AI 建议那条按钮在窗内必须保持紫色：上面那条（3 个类）会压过 .action-btn.ai-recommended（2 个类），
+   所以这里用 3 个类 + .ai-recommended（4 个类）把紫色渐变提回来，和弹窗里的建议按钮保持一致。 */
+.card-action-flyout .flyout-actions .action-btn.ai-recommended {
+  color:#fff;
+  background:linear-gradient(135deg,#6d35a5,#8b4cc7);
+  border-color:#5a278d;
+}
+.card-action-flyout .flyout-actions .action-btn.ai-recommended:hover,
+.card-action-flyout .flyout-actions .action-btn.ai-recommended:focus-visible {
+  background:linear-gradient(135deg,#7b3fb8,#9a5ad6);
+}
+.card-action-flyout .flyout-empty {
+  color:#ffffffa8;
+  margin:0;
+  font-size:13px;
+}
+/* 指向被点那张牌的小尖角：--arrow-x 由 JS 写成「窗内偏移」。
+   默认在底边（窗子浮在牌上方），上方放不下翻到牌下方时（.flip）挪到顶边。 */
+.card-action-flyout:before {
+  content:"";
+  background:#20242a;
+  width:10px;
+  height:10px;
+  position:absolute;
+  bottom:-5px;
+  left:var(--arrow-x,50%);
+  transform:translateX(-50%) rotate(45deg);
+}
+.card-action-flyout.flip:before {
+  top:-5px;
+  bottom:auto;
+}
+.card.has-description[aria-disabled=true],.card-stack.has-description {
+  cursor:help;
+}
 .rules-editor-dialog {
-  width: min(920px, 96vw);
-  max-height: 92vh;
-  max-height: 92dvh;
-  overflow: auto;
+  width:min(920px,96vw);
+  max-height:92dvh;
+  overflow:auto;
 }
-
 .rules-editor-dialog.rules-editor-table-page {
-  width: min(1120px, 96vw);
+  width:min(1120px,96vw);
 }
-
-.rules-editor-dialog > .panel-section {
-  margin-top: 14px;
-  padding: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.035);
+.rules-editor-dialog>.panel-section {
+  background:#ffffff09;
+  border:1px solid #ffffff1f;
+  border-radius:12px;
+  margin-top:14px;
+  padding:14px;
 }
-
-.rules-editor-dialog > .panel-section > h3 {
-  margin: 0 0 8px;
+.rules-editor-dialog>.panel-section>h3 {
+  margin:0 0 8px;
 }
-
 .rules-view-dialog {
-  width: min(720px, 96vw);
-  max-height: 92vh;
-  max-height: 92dvh;
-  overflow: auto;
+  width:min(720px,96vw);
+  max-height:92dvh;
+  overflow:auto;
 }
-
 .rules-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 10px 0 14px;
+  flex-wrap:wrap;
+  gap:6px;
+  margin:10px 0 14px;
+  display:flex;
 }
-
 .rules-picker {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  justify-content:space-between;
+  align-items:center;
+  gap:10px;
+  display:flex;
 }
-
 .rules-table-wrap {
-  width: 100%;
-  max-height: 320px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding-inline: 0;
-  border: 1px solid rgba(32, 36, 42, 0.12);
-  border-radius: 8px;
-  background: #fffdf8;
+  overscroll-behavior:contain;
+  background:#fffdf8;
+  border:1px solid #20242a1f;
+  border-radius:8px;
+  width:100%;
+  max-height:320px;
+  padding-inline:0;
+  overflow:auto;
 }
-
-.rules-deck-table,
-.deal-fixed-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
+.rules-deck-table,.deal-fixed-table {
+  border-collapse:collapse;
+  table-layout:fixed;
+  width:100%;
 }
-
-.rules-deck-table col:nth-child(1) {
-  width: 39%;
+.rules-deck-table col:first-child {
+  width:39%;
 }
-
 .rules-deck-table col:nth-child(2) {
-  width: 17%;
+  width:17%;
 }
-
 .rules-deck-table col:nth-child(3) {
-  width: 29%;
+  width:29%;
 }
-
 .rules-deck-table col:nth-child(4) {
-  width: 15%;
+  width:15%;
 }
-
-.deal-fixed-table col:nth-child(1) {
-  width: 48%;
+.deal-fixed-table col:first-child {
+  width:48%;
 }
-
 .deal-fixed-table col:nth-child(2) {
-  width: 32%;
+  width:32%;
 }
-
 .deal-fixed-table col:nth-child(3) {
-  width: 20%;
+  width:20%;
 }
-
-.rules-deck-table th,
-.rules-deck-table td,
-.deal-fixed-table th,
-.deal-fixed-table td {
-  padding: 9px 10px;
-  border-bottom: 1px solid rgba(32, 36, 42, 0.1);
-  text-align: left;
-  vertical-align: middle;
-  overflow-wrap: anywhere;
+.rules-deck-table th,.rules-deck-table td,.deal-fixed-table th,.deal-fixed-table td {
+  text-align:left;
+  vertical-align:middle;
+  overflow-wrap:anywhere;
+  border-bottom:1px solid #20242a1a;
+  padding:9px 10px;
 }
-
-.rules-deck-table th,
-.deal-fixed-table th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: #f4eee4;
-  color: #4b545c;
-  font-size: 12px;
-  font-weight: 800;
+.rules-deck-table th,.deal-fixed-table th {
+  z-index:1;
+  color:#4b545c;
+  background:#f4eee4;
+  font-size:12px;
+  font-weight:800;
+  position:sticky;
+  top:0;
 }
-
-.rules-deck-table td:nth-child(3),
-.deal-fixed-table td:nth-child(2) {
-  white-space: nowrap;
+.rules-deck-table td:nth-child(3),.deal-fixed-table td:nth-child(2) {
+  white-space:nowrap;
 }
-
-.rules-deck-table td:last-child,
-.rules-deck-table th:last-child,
-.deal-fixed-table td:last-child,
-.deal-fixed-table th:last-child {
-  text-align: center;
-  white-space: nowrap;
+.rules-deck-table td:last-child,.rules-deck-table th:last-child,.deal-fixed-table td:last-child,.deal-fixed-table th:last-child {
+  text-align:center;
+  white-space:nowrap;
 }
-
-.rules-deck-table td:last-child,
-.rules-deck-table th:last-child,
-.deal-fixed-table td:last-child,
-.deal-fixed-table th:last-child,
-.rules-readonly-deck-table td:last-child,
-.rules-readonly-deck-table th:last-child,
-.preset-table td:last-child,
-.preset-table th:last-child,
-.user-table td:last-child,
-.user-table th:last-child {
-  padding-inline-end: 10px;
+.rules-deck-table td:last-child,.rules-deck-table th:last-child,.deal-fixed-table td:last-child,.deal-fixed-table th:last-child,.rules-readonly-deck-table td:last-child,.rules-readonly-deck-table th:last-child,.preset-table td:last-child,.preset-table th:last-child,.user-table td:last-child,.user-table th:last-child {
+  padding-inline-end:10px;
 }
-
-.rules-deck-table td:first-child,
-.rules-deck-table th:first-child,
-.deal-fixed-table td:first-child,
-.deal-fixed-table th:first-child,
-.rules-readonly-deck-table td:first-child,
-.rules-readonly-deck-table th:first-child,
-.preset-table td:first-child,
-.preset-table th:first-child,
-.user-table td:first-child,
-.user-table th:first-child {
-  padding-inline-start: 10px;
+.rules-deck-table td:first-child,.rules-deck-table th:first-child,.deal-fixed-table td:first-child,.deal-fixed-table th:first-child,.rules-readonly-deck-table td:first-child,.rules-readonly-deck-table th:first-child,.preset-table td:first-child,.preset-table th:first-child,.user-table td:first-child,.user-table th:first-child {
+  padding-inline-start:10px;
 }
-
-.rules-deck-table td:first-child small,
-.deal-fixed-table td:first-child small {
-  display: block;
-  margin-top: 2px;
-  font-size: 12px;
+.rules-deck-table td:first-child small,.deal-fixed-table td:first-child small {
+  margin-top:2px;
+  font-size:12px;
+  display:block;
 }
-
-.rules-deck-table tbody tr:last-child td,
-.deal-fixed-table tbody tr:last-child td {
-  border-bottom: 0;
+.rules-deck-table tbody tr:last-child td,.deal-fixed-table tbody tr:last-child td {
+  border-bottom:0;
 }
-
 .rules-count-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  white-space: nowrap;
+  white-space:nowrap;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+  display:flex;
 }
-
 .quantity-step-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 40px;
-  height: 36px;
-  min-width: 40px;
-  min-height: 36px;
-  padding: 0;
-  border-color: rgba(34, 107, 112, 0.28);
-  color: #1d5d62;
-  font-size: 19px;
-  font-weight: 800;
-  line-height: 1;
-  text-align: center;
-  vertical-align: middle;
-  white-space: nowrap;
+  color:#1d5d62;
+  text-align:center;
+  vertical-align:middle;
+  white-space:nowrap;
+  border-color:#226b7047;
+  place-items:center;
+  width:40px;
+  min-width:40px;
+  height:36px;
+  min-height:36px;
+  padding:0;
+  font-size:19px;
+  font-weight:800;
+  line-height:1;
+  display:inline-grid;
 }
-
-.quantity-step-btn > span[aria-hidden="true"] {
-  display: block;
-  font-size: 20px;
-  line-height: 1;
+.quantity-step-btn>span[aria-hidden=true] {
+  font-size:20px;
+  line-height:1;
+  display:block;
 }
-
-.quantity-step-btn[data-act$="-dec"] {
-  border-color: rgba(151, 47, 39, 0.25);
-  color: #8c3029;
+.quantity-step-btn[data-act$=-dec] {
+  color:#8c3029;
+  border-color:#972f2740;
 }
-
-.quantity-step-btn[data-act$="-inc"] {
-  border-color: rgba(34, 107, 112, 0.32);
-  color: #17666b;
+.quantity-step-btn[data-act$=-inc] {
+  color:#17666b;
+  border-color:#226b7052;
 }
-
-.rules-summary-deck-head {
-  margin-top: 18px;
+.rules-summary-deck-head,.rules-summary-section {
+  margin-top:18px;
 }
-
-.rules-summary-section {
-  margin-top: 18px;
+.rules-summary-section>.rules-json {
+  margin:0;
 }
-
-.rules-summary-section > .rules-json {
-  margin: 0;
-}
-
 .rules-basic-options {
-  margin-top: 14px;
+  margin-top:14px;
 }
-
-.rules-basic-options > .field {
-  max-width: 520px;
+.rules-basic-options>.field {
+  max-width:520px;
 }
-
 .readonly-rules-table-wrap {
-  max-height: 360px;
-  overflow-y: auto;
-  overflow-x: hidden;
+  max-height:360px;
+  overflow:hidden auto;
 }
-
 .rules-readonly-deck-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
+  border-collapse:collapse;
+  table-layout:fixed;
+  width:100%;
 }
-
-.rules-readonly-deck-table col:nth-child(1) {
-  width: 40%;
+.rules-readonly-deck-table col:first-child {
+  width:40%;
 }
-
 .rules-readonly-deck-table col:nth-child(2) {
-  width: 42%;
+  width:42%;
 }
-
 .rules-readonly-deck-table col:nth-child(3) {
-  width: 18%;
+  width:18%;
 }
-
-.rules-readonly-deck-table th,
-.rules-readonly-deck-table td {
-  padding: 9px 10px;
-  border-bottom: 1px solid rgba(32, 36, 42, 0.1);
-  text-align: left;
-  overflow-wrap: anywhere;
+.rules-readonly-deck-table th,.rules-readonly-deck-table td {
+  text-align:left;
+  overflow-wrap:anywhere;
+  border-bottom:1px solid #20242a1a;
+  padding:9px 10px;
 }
-
 .rules-readonly-deck-table th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: #f4eee4;
-  color: #4b545c;
-  font-size: 12px;
+  z-index:1;
+  color:#4b545c;
+  background:#f4eee4;
+  font-size:12px;
+  position:sticky;
+  top:0;
 }
-
-.rules-readonly-deck-table td:last-child,
-.rules-readonly-deck-table th:last-child {
-  text-align: center;
-  font-variant-numeric: tabular-nums;
+.rules-readonly-deck-table td:last-child,.rules-readonly-deck-table th:last-child {
+  text-align:center;
+  font-variant-numeric:tabular-nums;
 }
-
 .rules-readonly-deck-table tbody tr:last-child td {
-  border-bottom: 0;
+  border-bottom:0;
 }
-
-.rules-deck-toolbar,
-.rules-deck-add {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 8px 0;
+.rules-deck-toolbar,.rules-deck-add {
+  align-items:center;
+  gap:10px;
+  margin:8px 0;
+  display:flex;
 }
-
 .rules-json-input {
-  width: 100%;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 12px;
-  border: 1px solid rgba(32, 36, 42, 0.2);
-  border-radius: 8px;
-  padding: 8px;
-  resize: vertical;
+  resize:vertical;
+  border:1px solid #20242a33;
+  border-radius:8px;
+  width:100%;
+  padding:8px;
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+  font-size:12px;
 }
-
 .rules-json {
-  font-size: 12px;
-  background: rgba(32, 36, 42, 0.05);
-  border-radius: 8px;
-  padding: 8px;
-  overflow: auto;
+  background:#20242a0d;
+  border-radius:8px;
+  padding:8px;
+  font-size:12px;
+  overflow:auto;
 }
-
 .rules-cards-layout {
-  display: grid;
-  grid-template-columns: 220px 1fr;
-  gap: 14px;
+  grid-template-columns:220px 1fr;
+  gap:14px;
+  display:grid;
 }
-
 .rules-card-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 420px;
-  overflow: auto;
+  flex-direction:column;
+  gap:4px;
+  max-height:420px;
+  display:flex;
+  overflow:auto;
 }
-
 .rules-card-item {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border: 1px solid rgba(32, 36, 42, 0.14);
-  border-radius: 8px;
-  background: #fff;
-  color: var(--card-list-color, #20242a);
-  cursor: pointer;
-  text-align: left;
+  color:var(--card-list-color,#20242a);
+  cursor:pointer;
+  text-align:left;
+  background:#fff;
+  border:1px solid #20242a24;
+  border-radius:8px;
+  justify-content:space-between;
+  gap:8px;
+  padding:6px 8px;
+  display:flex;
 }
-
-.rules-card-item > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.rules-card-item>span {
+  text-overflow:ellipsis;
+  min-width:0;
+  overflow:hidden;
 }
-
-.rules-card-item > small {
-  flex: 0 0 auto;
+.rules-card-item>small {
+  flex:none;
 }
-
 .rules-card-item.selected {
-  box-shadow: inset 0 0 0 2px #20242a;
+  box-shadow:inset 0 0 0 2px #20242a;
 }
-
 .rules-card-detail {
-  min-width: 0;
+  min-width:0;
 }
-
-.rules-card-detail > .top-actions {
-  margin-top: 12px;
+.rules-card-detail>.top-actions {
+  margin-top:12px;
 }
-
 .mobile-card-selection-hint {
-  display: none;
+  display:none;
 }
-
 .rules-editor-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 12px;
+  justify-content:flex-end;
+  align-items:center;
+  gap:10px;
+  margin-top:12px;
+  display:flex;
 }
-
 .visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
+  clip:rect(0 0 0 0);
+  width:1px;
+  height:1px;
+  position:absolute;
+  overflow:hidden;
 }
-
-@media (max-width: 720px) {
+@media (width<=720px) {
   .rules-cards-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns:1fr;
   }
-
   .desktop-card-selection-hint {
-    display: none;
+    display:none;
   }
-
   .mobile-card-selection-hint {
-    display: inline;
+    display:inline;
   }
 }
-
-.draw-fx-layer {
-  position: fixed;
-  inset: 0;
-  z-index: 24;
-  pointer-events: none;
-  overflow: hidden;
+.table-fx {
+  position:fixed;
+  pointer-events:none;
+  z-index:9998;
+  top:50%;
+  left:50%;
+  translate:-50% -50%;
+  color:#c87700;
+  font:700 136px/1 "Segoe UI Symbol",sans-serif;
+  text-shadow:0 2px 5px #fff,0 0 16px #fff;
 }
-
+.fx-impurity {
+  --card-width:112px;
+  --card-height:157px;
+  display:grid;
+  font:inherit;
+  text-shadow:none;
+  filter:drop-shadow(0 8px 20px #16232e55);
+}
+.fx-reverse { color:#167474; }
+.fx-radiation { font-size:150px; }
+.fx-gold,.fx-leak { font-size:208px; }
+.fx-gold { color:#d49300; }
+.fx-ban {
+  color:#da1828;
+  font:bold 92px/1 Arial,sans-serif;
+}
+.sodium-burst,.draw-fx-layer {
+  z-index:24;
+  pointer-events:none;
+  position:fixed;
+  inset:0;
+  overflow:hidden;
+}
+.blast-source {
+  position:absolute;
+  translate:-50% -50%;
+  z-index:1;
+  --card-width:88px;
+  --card-height:123px;
+}
+.sodium-wave {
+  position:absolute;
+  width:110px;
+  height:110px;
+  translate:-50% -50%;
+  border:3px solid #fff9dc;
+  border-radius:50%;
+  background:radial-gradient(circle,transparent 42%,#ff8e001a 55%,#ff9f14ac 66%,#fffdeb 70%);
+  box-shadow:0 0 0 1px #ff7416,0 0 9px 4px #ff9200ab,inset 0 0 6px 2px #ff7300c9;
+}
+.sodium-wave + .sodium-wave {
+  border-width:1.5px;
+  background:none;
+  box-shadow:0 0 4px 1px #ff7a00b3;
+}
+.draw-pile-fx {
+  position:fixed;
+  z-index:25;
+  pointer-events:none;
+  left:calc(50vw - 35px);
+  top:calc(50vh - 46px);
+  width:70px;
+  height:92px;
+}
+.pile-card,.flight-back,.flight-front,.flight-flip {
+  position:absolute;
+  inset:0;
+  border-radius:8px;
+}
+.pile-card,.flight-back {
+  background:#20242a url("/Card-back.png") center / cover no-repeat;
+  border:1px solid #ffffff90;
+  box-shadow:0 5px 12px #20242a38;
+}
+.draw-pile-count {
+  position:absolute;
+  z-index:1;
+  top:-13px;
+  right:-16px;
+  min-width:32px;
+  padding:0 6px;
+  text-align:center;
+  border:2px solid white;
+  border-radius:18px;
+  background:#226b70;
+  color:white;
+  font-size:18px;
+  font-weight:850;
+  line-height:28px;
+  box-shadow:0 3px 8px #20242a44;
+}
+.draw-pile-count:empty { display:none; }
+/* --dx/dy 是从屏幕中心到玩家头像或手牌的相对位移。 */
 .draw-fx-card {
-  position: fixed;
-  left: clamp(86px, 19vw, 286px);
-  top: clamp(112px, 43vh, 330px);
-  width: 70px;
-  height: 92px;
-  border-radius: 8px;
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  gap: 5px;
-  color: #fff;
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.18), transparent 42%),
-    #20242a;
-  border: 1px solid rgba(255, 255, 255, 0.42);
-  box-shadow: 0 18px 42px rgba(32, 36, 42, 0.26);
-  transform-origin: center;
-  animation: drawCardFly 920ms cubic-bezier(0.18, 0.82, 0.22, 1) both;
+  color:#fff;
+  transform-origin:50%;
+  /* 动画里的牌背：与 .card.hidden 用同一张图（/Card-back.png，由 vite.config.ts 的 publicDir 指向
+     src/client/Public 提供）。center / cover = background-position:center + background-size:cover；
+     最上面那层淡黑斜向渐变只是给「发牌 / 摸牌 xN / 昵称」这行白字压一点底，避免牌背图偏亮时糊掉。
+     #20242a 是图片加载失败时的兜底色。border-radius 见下面那条，图片被圆角裁切、不会溢出。 */
+  background:linear-gradient(145deg,#00000047,#0000 46%),#20242a url("/Card-back.png") center / cover no-repeat;
+  border:1px solid #ffffff6b;
+  border-radius:8px;
+  align-content:center;
+  justify-items:center;
+  gap:5px;
+  width:70px;
+  height:92px;
+  animation:.92s cubic-bezier(.18,.82,.22,1) both drawCardFly;
+  display:grid;
+  position:fixed;
+  top:calc(50vh - 46px);
+  left:calc(50vw - 35px);
+  box-shadow:0 18px 42px #20242a42;
 }
-
-.draw-fx-card::before {
-  content: "";
-  position: absolute;
-  inset: 7px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.36);
+.draw-fx-card:not(.opening) {
+  animation-name:removalCardFly;
+  animation-timing-function:ease-in-out;
 }
-
-.draw-fx-card span {
-  position: relative;
-  z-index: 1;
-  font-weight: 850;
-  font-size: 14px;
+@keyframes removalCardFly {
+  from { opacity:0; transform:scale(.18) rotate(-12deg); }
+  15%, 48% { opacity:var(--hold-opacity,1); transform:translateX(var(--spread)) scale(.96) rotate(-5deg); }
+  49% { opacity:1; transform:translateX(var(--spread)) scale(.96) rotate(-5deg); }
+  72% { opacity:1; transform:translate3d(calc(var(--dx) * .5),calc(var(--dy) * .5 - 28px),0) scale(1) rotate(5deg); }
+  84% { opacity:1; }
+  to { opacity:0; transform:translate3d(var(--dx),var(--dy),0) scale(.32); }
 }
-
-.draw-fx-card small {
-  position: relative;
-  z-index: 1;
-  max-width: 58px;
-  color: #d8dedf;
-  font-size: 10px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* 原来这里有 .draw-fx-card:before（内缩 7px 的白色描边内框）。牌背换成整张图片后，
+   那条内框叠在图上像"画中画"，删掉；卡片的圆角和描边由 .draw-fx-card 自己给。 */
+.draw-fx-card.from-removal { --hold-opacity:0; }
+.draw-fx-card.to-hand {
+  animation-name:handInsertFly;
+  background:none;
+  border:0;
+  box-shadow:none;
+  perspective:550px;
 }
-
-.draw-fx-card.opening {
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.2), transparent 42%),
-    #226b70;
+.flight-flip {
+  transform-style:preserve-3d;
+  animation-name:handFlip;
+  animation-duration:inherit;
+  animation-delay:inherit;
+  animation-timing-function:ease-in-out;
+  animation-fill-mode:both;
 }
-
+.flight-back,.flight-front { backface-visibility:hidden; }
+.flight-front .card,.sodium-burst .card { opacity:1; }
+.flight-front {
+  --card-width:70px;
+  --card-height:92px;
+  transform:rotateY(180deg);
+}
+@keyframes handFlip {
+  0%,53% { transform:rotateY(0deg); }
+  77%,100% { transform:rotateY(180deg); }
+}
+@keyframes handInsertFly {
+  from { opacity:0; transform:scale(.18) rotate(-12deg); }
+  15%,48% { opacity:var(--hold-opacity,1); transform:translateX(var(--spread)) scale(.96) rotate(-5deg); }
+  49% { opacity:1; transform:translateX(var(--spread)) scale(.96) rotate(-5deg); }
+  68% { opacity:1; transform:translate(calc(var(--dx) * .52),calc(var(--dy) * .52 - 32px)) scale(1.1) rotate(4deg); }
+  92%,100% { transform:translate(var(--dx),var(--dy)) scale(var(--sx,1),var(--sy,1)); }
+  92% { opacity:1; }
+  100% { opacity:0; }
+}
+.draw-fx-card > span {
+  z-index:1;
+  font-size:14px;
+  font-weight:850;
+  position:relative;
+}
+.draw-fx-card > small {
+  z-index:1;
+  color:#d8dedf;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  max-width:58px;
+  font-size:10px;
+  position:relative;
+  overflow:hidden;
+}
+/* 原来开局发牌（.opening）会把底色覆盖成青色 #226b70。牌背统一换成图片后这条删掉，
+   否则"开局发牌"那一批仍旧不是牌背图；开局与摸牌的区分继续由卡面文字（发牌 / 摸牌 xN）承担。 */
 .handbar.dealing {
-  animation: handDealWash 0.9s ease both;
+  animation:.9s both handDealWash;
 }
-
 .dealing-card {
-  animation: cardDealIn 0.72s cubic-bezier(0.2, 0.9, 0.2, 1) both;
+  animation:.72s cubic-bezier(.2,.9,.2,1) both cardDealIn;
 }
-
 .dealing-card:nth-child(2n) {
-  animation-delay: 0.04s;
+  animation-delay:40ms;
 }
-
 .dealing-card:nth-child(3n) {
-  animation-delay: 0.08s;
+  animation-delay:80ms;
 }
-
+@media (prefers-reduced-motion:reduce) {
+  .draw-fx-layer { display:none; }
+  .player.drawing,.handbar.dealing,.dealing-card { animation:none; }
+}
 @keyframes cardDealIn {
-  from {
-    transform: translateY(-18px) rotate(-2deg);
-    opacity: 0;
-    box-shadow: 0 18px 32px rgba(34, 107, 112, 0.22);
+  0% {
+    opacity:0;
+    transform:translateY(-18px)rotate(-2deg);
+    box-shadow:0 18px 32px #226b7038;
   }
   to {
-    transform: translateY(0) rotate(0);
-    opacity: 1;
+    opacity:1;
+    transform:translateY(0)rotate(0);
   }
 }
-
 @keyframes drawCardFly {
   0% {
-    transform: translate3d(0, 0, 0) rotate(-7deg) scale(0.78);
-    opacity: 0;
+    opacity:0;
+    transform:translate(0,0)rotate(-7deg)scale(.78);
   }
   16% {
-    opacity: 1;
+    opacity:1;
   }
+  /* 中段画弧：--dx/--dy 现在是像素位移（原来是 calc 与 px 混用），两个位移量相加必须都走 calc。 */
   62% {
-    transform: translate3d(var(--dx), calc(var(--dy) - 48px), 0) rotate(5deg) scale(1.06);
-    opacity: 1;
+    transform:translate3d(calc(var(--dx, 0px) + 0px), calc(var(--dy, 0px) - 48px), 0) rotate(5deg) scale(1.06);
+    opacity:1;
   }
-  100% {
-    transform: translate3d(var(--dx), var(--dy), 0) rotate(0deg) scale(0.9);
-    opacity: 0;
+  to {
+    transform:translate3d(var(--dx, 0px), var(--dy, 0px), 0) rotate(0deg) scale(.9);
+    opacity:0;
   }
 }
-
 @keyframes handDealWash {
   0% {
-    background: rgba(236, 247, 242, 0.98);
+    background:#ecf7f2fa;
   }
-  100% {
-    background: rgba(255, 252, 246, 0.92);
+  to {
+    background:#fffcf6eb;
   }
 }
-
 @keyframes dealGlow {
   0% {
-    background: #e9f6f1;
-    transform: translateY(-2px);
+    background:#e9f6f1;
+  }
+  to {
+    background:#fffaf2;
+  }
+}
+/* 生成物区里「一组只有一张牌」的特殊物质（金 / 铀）不再套一层 .product 组容器
+   （那层框就是「外框写着金、框里又一张金」的来源），直接出那张牌；
+   同类有 N 组时并成一张牌，左上角挂 ×N 角标，而不是并排画 N 个框。
+   角标尺寸全部按牌宽推：46px 的牌上是 8.7px 字号，牌缩它跟着缩。 */
+.product-single {
+  position:relative;
+}
+.product-count {
+  z-index:2;
+  color:#fff;
+  background:#20242a;
+  border-radius:4px;
+  font-size:calc(var(--card-width) * .19);
+  font-weight:850;
+  line-height:1;
+  padding:calc(var(--card-width) * .03) calc(var(--card-width) * .055);
+  pointer-events:none;
+  position:absolute;
+  top:calc(var(--card-width) * .045);
+  left:calc(var(--card-width) * .06);
+  box-shadow:0 1px 3px #20242a2e;
+}
+/* 组容器（沉淀 / 气体……）：外框随着里面的牌撑开（width:fit-content + max-width:100%），
+   而不是先定死 min-width:120px / max-width:220px 再逼里面的牌去适应框。
+   框宽到 100% 就停，再多的牌由里面的 .card-grid 自己换行 —— 这就是排版防溢出。
+   故意不写 min-width:0：flex 项的自动最小尺寸是 min-content（约一张牌 + 内边距），
+   写成 0 会让框被压扁、牌从框里溢出去。 */
+.product {
+  background:#fffaf2;
+  border:1px solid #20242a1f;
+  border-radius:8px;
+  width:fit-content;
+  max-width:100%;
+  padding:9px;
+}
+.product strong {
+  margin-bottom:6px;
+  font-size:13px;
+  overflow-wrap:anywhere;
+  display:block;
+}
+/* 组里并排多张牌：比单张再小一档（基准 × .84，封顶 56px），但地板 40px ——
+   40px 是「化学式还能认出 4-6 个字符」的下限，再小就只能看色块了。 */
+.product .card-grid {
+  --card-width:clamp(40px, calc(var(--product-card-size) * .84), 56px);
+  --card-height:calc(var(--card-width) * 1.4);
+  gap:calc(var(--card-width) * .14);
+  min-width:0;
+}
+/* 组内化学式系数从 .224 提到 .26（40px 的牌上：9.0px → 10.4px）。
+   生成物组这一档牌最小，优先保住「字认得出来」，宁可长公式折行
+   （.card .formula 本来就是 word-break:break-word，折行不会撑破牌面）。 */
+.product .card .formula {
+  font-size:calc(var(--card-width) * .26);
+}
+/* 手牌区：高度由里面的牌撑开。网格自身的上限挂在 .hand-layout .card-grid 上
+   （两排牌 + 20px，再多的部分在网格内部纵向滚动），
+   这里保一个下限：一行牌高 + 标题栏 + 上下内边距，牌变小手牌区跟着矮，省下的高度全归棋盘。
+   ≥768px 另有一条硬上限：见文件末尾「小窗：手牌区高度锁死」那段 ——
+   max-height:30vh !important + min-height:0 + overflow-y:auto，牌高也按这 30vh 反算，
+   矮窗口里手牌再也挤不掉中间战区；原来「写死上限会切掉网格底部滚动条」的顾虑由区内滚动兜住了。 */
+.handbar {
+  z-index:0;
+  background:#fffcf6eb;
+  border-top:1px solid #20242a1f;
+  min-height:calc(var(--card-height) + 90px);
+  padding:12px clamp(10px,3vw,28px) 16px;
+  position:relative;
+}
+/* 手牌区：合法操作列下线后只剩一列，手牌占满整行、整块居中。
+   手牌是**交互区**：牌的尺寸由 app.ts 的 updateCardSizes() 写进 :root 变量、
+   再由 .hand-area .card 直接吃（手机 76×106、电脑 72×100），和溶液区没有任何关系。
+   这里只负责排布，不定义尺寸。 */
+.hand-layout {
+  grid-template-columns:minmax(0,1fr);
+  align-items:stretch;
+  gap:12px;
+  display:grid;
+}
+/* 手牌链路上的每一层都允许收缩到 0（窄屏 .layout / .hand-layout 是 1fr = minmax(auto,1fr)）：
+   即使折行，一行牌加间距的宽度也不该把整页顶宽，这里留一道兜底。 */
+.handbar,
+.hand-layout,
+.hand-layout>div {
+  min-width:0;
+}
+/* 手牌：多行排列 + 纵向滚动，双管齐下（牌尺寸由 updateCardSizes 写在 :root 上，这里只管排布）。
+   第一排塞满就自动折到第二排（flex-wrap:wrap），整排水平居中（justify-content:center），
+   行从顶部往下排（align-content:flex-start），牌与牌之间 6px（gap）。
+   align-items:flex-start 不能省：默认的 stretch 会把牌拉到整行高度，--card-height 就失效了。
+   限高 = 两排牌 + 20px（.card-grid 是 border-box，含上下各 4px 内边距，所以正好两行零一点）；
+   第三行起在网格内部纵向滚动：横向 overflow-x:hidden 彻底关掉，纵向 overflow-y:auto 打开，
+   滚动不传给整页（overscroll-behavior:contain）。
+   滚动条做细做淡：scrollbar-width / scrollbar-color 给 Firefox 和 Chrome 121+，
+   下面几条 ::-webkit-scrollbar 给 WebKit —— 8px、半透明、悬停加深。
+   四周 4px 内边距是给选中 / AI 建议那圈描边留的，否则会被 overflow 裁掉。 */
+.hand-layout .card-grid {
+  flex:auto;
+  width:100%;
+  max-height:calc(var(--card-height) * 2 + 20px);
+  flex-wrap:wrap;
+  justify-content:center;
+  align-content:flex-start;
+  align-items:flex-start;
+  gap:6px;
+  padding:4px;
+  display:flex;
+  overflow-x:hidden;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
+  scrollbar-color:#20242a33 transparent;
+}
+.hand-layout .card-grid::-webkit-scrollbar {
+  width:8px;
+  height:8px;
+}
+.hand-layout .card-grid::-webkit-scrollbar-track {
+  background:0 0;
+}
+.hand-layout .card-grid::-webkit-scrollbar-thumb {
+  background:#20242a33;
+  border-radius:999px;
+}
+.hand-layout .card-grid::-webkit-scrollbar-thumb:hover {
+  background:#20242a59;
+}
+/* ── 手牌：≤768px 只是「排布模式」变了，尺寸不在这里定 ─────────────────────────
+   手机 / 电脑的手牌尺寸都由 app.ts 的 updateCardSizes() 写进 :root 的 CSS 变量
+   （手机 76×106、电脑 72×100），这条 @media 里**一个尺寸都没有**，
+   它只管排布：多行折行 + 纵向滚动，绝不横向滑动。
+     1. 多行折行：flex-wrap:wrap，横向 overflow-x:hidden 写死。
+        390px 宽的屏放不下 5 张 76px 的牌（5×76+4×6+8 = 412）→ 自动折成第二行。
+     2. 纵向滚动：牌多到超过两行就在网格内上下滚（overflow-y:auto），滚动不传给整页
+        （overscroll-behavior:contain），手机上动能滚得动（-webkit-overflow-scrolling:touch）。
+        可视高度固定为 2 行牌 + 20px（和桌面同一条公式），再多就滚 —— 手牌区永远不会把棋盘挤没。
+     3. 牌宽不会被 flex-shrink 压窄：flex:0 0 auto 写在 .hand-area .card 那条基础规则里。
+   桌面端不受影响：桌面没有这条 @media（桌面本来就是多行 + 纵向滚动）。
+   尺寸只有 updateCardSizes() 一个来源，这里不再重复定义。 */
+@media (max-width: 768px) {
+  .hand-area .card-grid {
+    flex-wrap:wrap;
+    justify-content:center;
+    align-content:flex-start;
+    max-height:calc(var(--card-height) * 2 + 20px);
+    overflow-x:hidden;
+    overflow-y:auto;
+    -webkit-overflow-scrolling:touch;
+    overscroll-behavior:contain;
+  }
+}
+.opening-exchange-wait {
+  grid-column:1/-1;
+  margin:0;
+}
+/* 原「合法操作」栏（.actions + .action-btn）：待重新设计。renderHandbar 已经不再输出这个容器，
+   这里的样式先原样留着，重新设计时接回去即可。 */
+.actions {
+  flex-direction:column;
+  align-items:stretch;
+  gap:8px;
+  min-height:184px;
+  display:flex;
+  overflow:hidden auto;
+}
+.watch-picker {
+  color:#58616a;
+  align-items:center;
+  gap:8px;
+  margin-bottom:10px;
+  font-size:13px;
+  display:inline-flex;
+}
+.watch-picker select {
+  background:#fffdf8;
+  border:1px solid #20242a29;
+  border-radius:8px;
+  min-height:34px;
+  padding:6px 9px;
+}
+.action-btn {
+  color:#fff;
+  text-align:left;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  background:#20242a;
+  border-radius:8px;
+  flex:none;
+  width:100%;
+  min-width:0;
+  height:auto;
+  min-height:38px;
+  padding:8px 10px;
+}
+.log {
+  color:#4b545c;
+  flex:1 1 auto;
+  grid-auto-rows:max-content;
+  align-content:start;
+  gap:6px;
+  min-height:0;
+  font-size:13px;
+  display:grid;
+  overflow:hidden auto;
+}
+.inspect-reveal {
+  color:#6b4e00;
+  background:#fff4d6;
+  border:1px solid #e8c96a;
+  border-radius:6px;
+  padding:6px 8px;
+  font-weight:600;
+}
+.checkbox-label {
+  align-items:center;
+  gap:8px;
+  font-weight:600;
+  display:flex;
+}
+.checkbox-label input[type=checkbox] {
+  accent-color:#20242a;
+  flex:none;
+  width:18px;
+  height:18px;
+  min-height:0;
+  padding:0;
+}
+#reMaxStack {
+  width:110px;
+  max-width:100%;
+}
+.deck-count-input {
+  text-align:center;
+  font-variant-numeric:tabular-nums;
+  background:#fffdf8;
+  border:1px solid #20242a29;
+  border-radius:6px;
+  width:64px;
+  height:36px;
+  min-height:36px;
+  padding:4px 6px;
+}
+.deal-seat {
+  border:1px solid #d8dde3;
+  border-radius:8px;
+  margin-bottom:10px;
+  padding:10px 12px;
+}
+.deal-seat-head {
+  justify-content:space-between;
+  align-items:center;
+  gap:12px;
+  margin-bottom:6px;
+  display:flex;
+}
+.deal-seat-head label {
+  color:#4b545c;
+  white-space:nowrap;
+  align-items:center;
+  gap:6px;
+  font-size:13px;
+  display:flex;
+}
+.deal-seat-head label>span {
+  white-space:nowrap;
+}
+.deal-seat-head input {
+  width:72px;
+}
+.deal-seat-count {
+  max-width:220px;
+  margin-bottom:12px;
+}
+.uniform-deal-option {
+  background:#eaf6f4c7;
+  border:1px solid #226b7038;
+  border-radius:10px;
+  justify-content:flex-start;
+  align-items:center;
+  gap:14px;
+  margin-bottom:12px;
+  padding:12px 14px;
+  display:flex;
+}
+.uniform-deal-option .checkbox-label {
+  color:#174f53;
+  flex:none;
+  font-weight:850;
+}
+.uniform-deal-option small {
+  color:#566269;
+  text-align:right;
+  max-width:520px;
+  line-height:1.45;
+}
+.global-deal-fill {
+  max-width:520px;
+  margin-bottom:12px;
+}
+.uniform-deal-seat {
+  background:#eaf6f485;
+  border-color:#226b7059;
+  box-shadow:inset 4px 0 #226b70;
+}
+.uniform-deal-seat .deal-seat-head>strong {
+  color:#195a5f;
+  font-size:15px;
+}
+.display-order-list {
+  border:1px solid #d8dde3;
+  border-radius:8px;
+  gap:4px;
+  max-height:320px;
+  padding:4px;
+  display:grid;
+  overflow-y:auto;
+}
+.rules-editor-dialog .rules-display-settings {
+  background:#f5faf8;
+  border:1px solid #226b7033;
+  border-radius:12px;
+  grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);
+  align-items:stretch;
+  gap:18px 24px;
+  margin-bottom:20px;
+  padding:15px 16px;
+}
+.rules-display-max-stack[hidden] {
+  display:none;
+}
+.rules-display-settings .field {
+  align-content:start;
+  gap:7px;
+  min-width:0;
+}
+.rules-display-settings .field+.field {
+  border-left:1px solid #226b7024;
+  padding-left:24px;
+}
+.rules-display-settings .field>label:not(.checkbox-label) {
+  color:#33484a;
+  font-size:14px;
+  font-weight:750;
+  line-height:1.4;
+}
+.rules-display-settings .checkbox-label {
+  color:#24484b;
+  align-items:center;
+  gap:10px;
+  font-size:17px;
+  font-weight:800;
+  line-height:1.3;
+}
+.rules-display-settings .checkbox-label input {
+  flex-basis:20px;
+  width:20px;
+  height:20px;
+  margin-top:0;
+}
+.rules-editor-dialog .rules-display-settings .checkbox-label input[type=checkbox] {
+  align-self:center;
+  min-height:20px;
+  margin:0;
+  padding:0;
+}
+.rules-display-settings small {
+  color:#5f6d72;
+  max-width:58ch;
+  margin-top:1px;
+  font-size:13px;
+  line-height:1.5;
+  display:block;
+}
+.rules-display-max-stack #reMaxStack {
+  font-variant-numeric:tabular-nums;
+  width:min(160px,100%);
+}
+.rules-display-order-head {
+  text-transform:none;
+  border-bottom:1px solid #20242a1f;
+  margin:0 0 7px;
+  padding-bottom:8px;
+  font-size:16px;
+}
+.rules-display-order-title {
+  color:#39424a;
+  font-weight:800;
+}
+.rules-display-order-head .btn {
+  min-height:36px;
+  padding:6px 12px;
+  font-size:14px;
+}
+.rules-display-order-help {
+  max-width:72ch;
+  margin:0 0 10px;
+  font-size:13px;
+  line-height:1.5;
+}
+.rules-display-order-list {
+  gap:6px;
+  max-height:min(320px,34dvh);
+  padding:6px;
+}
+.display-order-item {
+  background:#fff;
+  border:1px solid #e6eaef;
+  border-radius:8px;
+  align-items:center;
+  gap:10px;
+  padding:7px 12px 7px 8px;
+  font-size:13px;
+  display:flex;
+  box-shadow:0 2px 6px #20242a0d;
+}
+.display-order-item .order-color {
+  border-radius:4px;
+  flex:none;
+  align-self:stretch;
+  width:6px;
+  box-shadow:inset 0 0 0 1px #0000000f;
+}
+.display-order-item .order-name {
+  color:#2a3038;
+  overflow-wrap:anywhere;
+  min-width:0;
+  font-weight:650;
+}
+.display-order-item .order-cat {
+  white-space:nowrap;
+  border-radius:999px;
+  margin-left:auto;
+  padding:2px 8px;
+  font-size:11px;
+  font-weight:700;
+}
+.display-order-item .order-cat.cat-cation {
+  color:#a33327;
+  background:#fbe9e6;
+}
+.display-order-item .order-cat.cat-anion {
+  color:#1d5c60;
+  background:#e4f2f3;
+}
+.display-order-item .order-cat.cat-operation {
+  color:#584b90;
+  background:#ece7f7;
+}
+.display-order-item .order-cat.cat-special {
+  color:#8a6516;
+  background:#f8eed7;
+}
+.display-order-item .order-cat.cat-generic,.display-order-item .order-cat.cat-unknown {
+  color:#5c646c;
+  background:#eceff2;
+}
+.display-order-item[draggable=true] {
+  cursor:grab;
+}
+.display-order-item.dragging {
+  opacity:.45;
+}
+.display-order-item.insert-before {
+  box-shadow:0 -3px #20242a,0 2px 6px #20242a0d;
+}
+.display-order-item.insert-after {
+  box-shadow:0 3px #20242a,0 2px 6px #20242a0d;
+}
+.display-order-item[draggable=true]:hover {
+  transform:translateY(-1px);
+  box-shadow:0 6px 14px #20242a1a;
+}
+.display-order-item .drag-handle {
+  color:#98a2ac;
+  cursor:grab;
+}
+.display-order-item .order-index {
+  text-align:right;
+  color:#98a2ac;
+  font-variant-numeric:tabular-nums;
+  min-width:22px;
+}
+.rules-display-order-list .display-order-item {
+  gap:10px;
+  min-height:42px;
+  padding:8px 12px 8px 10px;
+  font-size:14px;
+}
+.rules-display-order-list .display-order-item .order-index {
+  min-width:24px;
+  font-size:12px;
+}
+.rules-display-order-list .display-order-item .order-cat {
+  padding:3px 8px;
+  font-size:12px;
+}
+.display-order-item.readonly {
+  cursor:default;
+}
+.toast {
+  left:50%;
+  bottom:max(18px, env(safe-area-inset-bottom));
+  color:#fff;
+  z-index:20;
+  background:#20242a;
+  border-radius:8px;
+  padding:10px 14px;
+  position:fixed;
+  transform:translate(-50%);
+  box-shadow:0 12px 28px #20242a3d;
+}
+.modal-backdrop {
+  z-index:30;
+  -webkit-backdrop-filter:blur(10px);
+  backdrop-filter:blur(10px);
+  background:#20242a6b;
+  place-items:center;
+  padding:18px;
+  display:grid;
+  position:fixed;
+  inset:0;
+}
+/* 对局选择保留清晰的牌桌背景。 */
+.modal-backdrop:is(.draw-prompt-backdrop,.win-backdrop) {
+  grid-template: minmax(0,1fr) / minmax(0,1fr);
+  min-height:0;
+  padding:14px;
+  background:none;
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+}
+.modal-backdrop:is(.draw-prompt-backdrop,.win-backdrop) > .modal {
+  overscroll-behavior:contain;
+  width:min(360px,100%);
+  max-height:100%;
+  padding:14px;
+  border-radius:8px;
+  background:#fffdf9;
+  box-shadow:0 6px 24px #20242a38;
+  overflow-wrap:anywhere;
+}
+.draw-prompt-backdrop .modal-actions,.draggable-modal > .top-actions:has(> button + button) {
+  min-height:0;
+  flex-flow:column nowrap;
+  align-items:stretch;
+  gap:8px;
+}
+.draw-prompt-backdrop .modal-actions .action-btn {
+  width:100%;
+  flex:none;
+}
+/* 按窗口和弹窗的实际尺寸限位，旋转屏幕时拖动把手也不会越界。 */
+.draggable-modal {
+  translate:clamp(min(0px,50% - 50vw + 8px),var(--drag-x),max(0px,50vw - 50% - 8px))
+            clamp(min(0px,50% - 50dvh + 8px),var(--drag-y),max(0px,50dvh - 50% - 8px));
+}
+.modal-drag-handle {
+  cursor:grab;
+  touch-action:none;
+  user-select:none;
+}
+.modal-drag-handle:active {
+  cursor:grabbing;
+}
+/* 触控热区：提示层里每个选择按钮在手指下至少 44px 高。.action-btn 的基础尺寸是 min-height:38px
+   （鼠标够用、手指偏紧），这里只抬这一层里的按钮，桌面和其他弹窗的按钮尺寸一点不动。 */
+@media (pointer:coarse) {
+  .modal-backdrop.draw-prompt-backdrop .modal-actions .action-btn {
+    min-height:44px;
+    padding:10px 12px;
+    touch-action:manipulation;
+  }
+}
+.modal {
+  width:min(640px,100%);
+  max-height:min(760px,100dvh - 36px);
+  padding:18px;
+  overflow:auto;
+}
+.modal.rules-editor-dialog {
+  width:min(920px,96vw);
+  max-height:92dvh;
+}
+.modal.rules-editor-dialog.rules-editor-table-page {
+  width:min(1120px,96vw);
+}
+/* 弹窗入场：淡入 + 轻微上浮（15px），落定即静止——没有回弹 / 抖动，缩放全程不超过 1。
+   只在「浮层层级比上一次渲染更高」的那一次渲染播放：#app.modal-entering 由 app.ts 的 render() 门控
+   （比对 modalDepth 与 #app.dataset.lastRenderedDepth），因为整块 innerHTML 会重建 DOM，不门控的话
+   任何重渲染都会让动画重放一次，关掉子弹窗也会让底下的父弹窗白白重播一遍。
+   :last-child 是刻意的——浮层可以叠（设置弹窗上叠权限 / 编辑用户，编辑用户上再叠确认密码），
+   只有最上面那层是新打开的，底下那几层是重渲染出来的：让它们跟着一起淡入 + 上浮会像在抖。
+   浮层挂在 .shell 末尾。
+   每个浮层都是「<div class="modal-backdrop"> 里直接放 <section class="modal panel …">」这一种结构
+   （设置 / 个人中心 / 幸运值 / 项目信息 / 登录 / 加入房间 / 房间设置 / 邀请码 / 激活码 / 排行榜 /
+   用户与工单的各个子弹窗 / 确认密码 / 开局换牌 / 终局），所以这两条选择器覆盖全部弹窗，没有例外。 */
+#app.modal-entering .modal-backdrop:last-child {
+  animation:modal-backdrop-in .2s ease-out;
+}
+#app.modal-entering .modal-backdrop:last-child>.modal {
+  /* 名字里的 jelly 是历史遗留（原来这里做果冻回弹），现在只是一条普通的淡入上浮。
+     刻意没改名：门控注释和本地笔记都按这个名字找它，改名字反而容易对不上。 */
+  animation:modal-jelly-in .22s ease-out;
+}
+@keyframes modal-backdrop-in {
+  0% {
+    opacity:0;
   }
   100% {
-    background: #fffaf2;
-    transform: translateY(0);
+    opacity:1;
   }
 }
-
-.product {
-  min-width: 120px;
-  max-width: 220px;
-  padding: 9px;
-  border-radius: 8px;
-  border: 1px solid rgba(32, 36, 42, 0.12);
-  background: #fffaf2;
+@keyframes modal-jelly-in {
+  0% {
+    opacity:0;
+    transform:translateY(15px) scale(.98);
+  }
+  100% {
+    opacity:1;
+    transform:translateY(0) scale(1);
+  }
 }
-
-.product strong {
-  display: block;
-  font-size: 13px;
-  margin-bottom: 6px;
-}
-
-.handbar {
-  min-height: 244px;
-  padding: 12px clamp(10px, 3vw, 28px) 16px;
-  border-top: 1px solid rgba(32, 36, 42, 0.12);
-  background: rgba(255, 252, 246, 0.92);
-  position: relative;
-  z-index: 0;
-}
-
-.hand-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 12px;
-  align-items: stretch;
-}
-
-.opening-exchange-wait {
-  grid-column: 1 / -1;
-  margin: 0;
-}
-
-.actions {
-  min-height: 184px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-}
-
-.watch-picker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-  color: #58616a;
-  font-size: 13px;
-}
-
-.watch-picker select {
-  min-height: 34px;
-  padding: 6px 9px;
-  border-radius: 8px;
-  border: 1px solid rgba(32, 36, 42, 0.16);
-  background: #fffdf8;
-}
-
-.action-btn {
-  width: 100%;
-  min-width: 0;
-  min-height: 38px;
-  height: auto;
-  flex: 0 0 auto;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: #20242a;
-  color: #fff;
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.log {
-  display: grid;
-  align-content: start;
-  grid-auto-rows: max-content;
-  gap: 6px;
-  flex: 1 1 33.333%;
-  min-height: calc(33.333% + 8px);
-  overflow-y: auto;
-  overflow-x: hidden;
-  color: #4b545c;
-  font-size: 13px;
-}
-
-.inspect-reveal {
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: #fff4d6;
-  border: 1px solid #e8c96a;
-  color: #6b4e00;
-  font-weight: 600;
-}
-
-.checkbox-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-}
-
-.checkbox-label input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
-  min-height: 0;
-  padding: 0;
-  flex: 0 0 auto;
-  accent-color: #20242a;
-}
-
-#reMaxStack {
-  width: 110px;
-  max-width: 100%;
-}
-
-.deck-count-input {
-  width: 64px;
-  height: 36px;
-  min-height: 36px;
-  padding: 4px 6px;
-  text-align: center;
-  border-radius: 6px;
-  border: 1px solid rgba(32, 36, 42, 0.16);
-  background: #fffdf8;
-  font-variant-numeric: tabular-nums;
-}
-
-.deal-seat {
-  border: 1px solid #d8dde3;
-  border-radius: 8px;
-  padding: 10px 12px;
-  margin-bottom: 10px;
-}
-
-.deal-seat-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 6px;
-}
-
-.deal-seat-head label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: #4b545c;
-  white-space: nowrap;
-}
-
-.deal-seat-head label > span {
-  white-space: nowrap;
-}
-
-.deal-seat-head input {
-  width: 72px;
-}
-
-.deal-seat-count {
-  max-width: 220px;
-  margin-bottom: 12px;
-}
-
-.uniform-deal-option {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 14px;
-  margin-bottom: 12px;
-  padding: 12px 14px;
-  border: 1px solid rgba(34, 107, 112, 0.22);
-  border-radius: 10px;
-  background: rgba(234, 246, 244, 0.78);
-}
-
-.uniform-deal-option .checkbox-label {
-  flex: 0 0 auto;
-  color: #174f53;
-  font-weight: 850;
-}
-
-.uniform-deal-option small {
-  max-width: 520px;
-  color: #566269;
-  line-height: 1.45;
-  text-align: right;
-}
-
-.global-deal-fill {
-  max-width: 520px;
-  margin-bottom: 12px;
-}
-
-.uniform-deal-seat {
-  border-color: rgba(34, 107, 112, 0.35);
-  background: rgba(234, 246, 244, 0.52);
-  box-shadow: inset 4px 0 0 #226b70;
-}
-
-.uniform-deal-seat .deal-seat-head > strong {
-  color: #195a5f;
-  font-size: 15px;
-}
-
-.display-order-list {
-  max-height: 320px;
-  overflow-y: auto;
-  display: grid;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid #d8dde3;
-  border-radius: 8px;
-}
-
-.rules-editor-dialog .rules-display-settings {
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  align-items: stretch;
-  gap: 18px 24px;
-  margin-bottom: 20px;
-  padding: 15px 16px;
-  border: 1px solid rgba(34, 107, 112, 0.2);
-  border-radius: 12px;
-  background: #f5faf8;
-}
-
-.rules-display-max-stack[hidden] {
-  display: none;
-}
-
-.rules-display-settings .field {
-  min-width: 0;
-  align-content: start;
-  gap: 7px;
-}
-
-.rules-display-settings .field + .field {
-  padding-left: 24px;
-  border-left: 1px solid rgba(34, 107, 112, 0.14);
-}
-
-.rules-display-settings .field > label:not(.checkbox-label) {
-  color: #33484a;
-  font-size: 14px;
-  font-weight: 750;
-  line-height: 1.4;
-}
-
-.rules-display-settings .checkbox-label {
-  align-items: center;
-  gap: 10px;
-  color: #24484b;
-  font-size: 17px;
-  font-weight: 800;
-  line-height: 1.3;
-}
-
-.rules-display-settings .checkbox-label input {
-  width: 20px;
-  height: 20px;
-  margin-top: 0;
-  flex-basis: 20px;
-}
-
-.rules-editor-dialog .rules-display-settings .checkbox-label input[type="checkbox"] {
-  min-height: 20px;
-  padding: 0;
-  margin: 0;
-  align-self: center;
-}
-
-.rules-display-settings small {
-  display: block;
-  max-width: 58ch;
-  margin-top: 1px;
-  color: #5f6d72;
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.rules-display-max-stack #reMaxStack {
-  width: min(160px, 100%);
-  font-variant-numeric: tabular-nums;
-}
-
-.rules-display-order-head {
-  margin: 0 0 7px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid rgba(32, 36, 42, 0.12);
-  font-size: 16px;
-  text-transform: none;
-}
-
-.rules-display-order-title {
-  color: #39424a;
-  font-weight: 800;
-}
-
-.rules-display-order-head .btn {
-  min-height: 36px;
-  padding: 6px 12px;
-  font-size: 14px;
-}
-
-.rules-display-order-help {
-  max-width: 72ch;
-  margin: 0 0 10px;
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.rules-display-order-list {
-  max-height: min(320px, 34vh);
-  max-height: min(320px, 34dvh);
-  gap: 6px;
-  padding: 6px;
-}
-
-.display-order-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 12px 7px 8px;
-  border-radius: 8px;
-  background: #fff;
-  border: 1px solid #e6eaef;
-  box-shadow: 0 2px 6px rgba(32, 36, 42, 0.05);
-  font-size: 13px;
-}
-
-.display-order-item .order-color {
-  width: 6px;
-  align-self: stretch;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
-  flex: 0 0 auto;
-}
-
-.display-order-item .order-name {
-  min-width: 0;
-  font-weight: 650;
-  color: #2a3038;
-  overflow-wrap: anywhere;
-}
-
-.display-order-item .order-cat {
-  margin-left: auto;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.display-order-item .order-cat.cat-cation {
-  background: #fbe9e6;
-  color: #a33327;
-}
-
-.display-order-item .order-cat.cat-anion {
-  background: #e4f2f3;
-  color: #1d5c60;
-}
-
-.display-order-item .order-cat.cat-operation {
-  background: #ece7f7;
-  color: #584b90;
-}
-
-.display-order-item .order-cat.cat-special {
-  background: #f8eed7;
-  color: #8a6516;
-}
-
-.display-order-item .order-cat.cat-generic,
-.display-order-item .order-cat.cat-unknown {
-  background: #eceff2;
-  color: #5c646c;
-}
-
-.display-order-item[draggable="true"] {
-  cursor: grab;
-}
-
-.display-order-item.dragging {
-  opacity: 0.45;
-}
-
-.display-order-item.insert-before {
-  box-shadow: 0 -3px 0 0 #20242a, 0 2px 6px rgba(32, 36, 42, 0.05);
-}
-
-.display-order-item.insert-after {
-  box-shadow: 0 3px 0 0 #20242a, 0 2px 6px rgba(32, 36, 42, 0.05);
-}
-
-.display-order-item[draggable="true"]:hover {
-  box-shadow: 0 6px 14px rgba(32, 36, 42, 0.1);
-  transform: translateY(-1px);
-}
-
-.display-order-item .drag-handle {
-  color: #98a2ac;
-  cursor: grab;
-}
-
-.display-order-item .order-index {
-  min-width: 22px;
-  text-align: right;
-  color: #98a2ac;
-  font-variant-numeric: tabular-nums;
-}
-
-.rules-display-order-list .display-order-item {
-  min-height: 42px;
-  padding: 8px 12px 8px 10px;
-  gap: 10px;
-  font-size: 14px;
-}
-
-.rules-display-order-list .display-order-item .order-index {
-  min-width: 24px;
-  font-size: 12px;
-}
-
-.rules-display-order-list .display-order-item .order-cat {
-  padding: 3px 8px;
-  font-size: 12px;
-}
-
-.display-order-item.readonly {
-  cursor: default;
-}
-
-.toast {
-  position: fixed;
-  left: 50%;
-  bottom: max(18px, env(safe-area-inset-bottom));
-  transform: translateX(-50%);
-  padding: 10px 14px;
-  border-radius: 8px;
-  background: #20242a;
-  color: white;
-  box-shadow: 0 12px 28px rgba(32, 36, 42, 0.24);
-  z-index: 20;
-}
-
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 30;
-  display: grid;
-  place-items: center;
-  padding: 18px;
-  background: rgba(32, 36, 42, 0.42);
-  backdrop-filter: blur(10px);
-}
-
-.modal {
-  width: min(640px, 100%);
-  max-height: min(760px, calc(100vh - 36px));
-  max-height: min(760px, calc(100dvh - 36px));
-  overflow: auto;
-  padding: 18px;
-}
-
-/* The generic modal rule is declared after the editor block; keep data-heavy
-   rule and preset dialogs wide on desktop so their tables never start clipped. */
-.modal.rules-editor-dialog {
-  width: min(920px, 96vw);
-  max-height: 92vh;
-  max-height: 92dvh;
-}
-
-.modal.rules-editor-dialog.rules-editor-table-page {
-  width: min(1120px, 96vw);
-}
-
 .modal-submit-status {
-  margin: 2px 0 0;
-  color: #69727b;
-  font-size: 12px;
-  text-align: center;
+  color:#69727b;
+  text-align:center;
+  margin:2px 0 0;
+  font-size:12px;
 }
-
 .modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  justify-content:space-between;
+  align-items:center;
+  gap:12px;
+  margin-bottom:12px;
+  display:flex;
 }
-
-.modal-head h2,
-.win-modal h2 {
-  margin: 0;
-  font-size: 22px;
+.modal-head h2,.win-modal h2 {
+  margin:0;
+  font-size:22px;
 }
-
 .credits-dialog {
-  width: min(760px, 100%);
+  width:min(760px,100%);
 }
-
 .credits-list {
-  display: grid;
-  gap: 12px;
-  line-height: 1.65;
+  gap:12px;
+  line-height:1.65;
+  display:grid;
 }
-
 .credits-row {
-  display: grid;
-  grid-template-columns: 8.5em minmax(0, 1fr);
-  gap: 18px;
-  align-items: baseline;
+  grid-template-columns:8.5em minmax(0,1fr);
+  align-items:baseline;
+  gap:18px;
+  display:grid;
 }
-
 .credits-row strong {
-  text-align: right;
-  white-space: nowrap;
+  text-align:right;
+  white-space:nowrap;
 }
-
 .credits-row span {
-  min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap:anywhere;
+  min-width:0;
 }
-
 .credits-signature {
-  margin-top: 4px;
-  text-align: center;
+  text-align:center;
+  margin-top:4px;
 }
-
+/* 点标题图标弹出的「今日幸运值」弹窗。 */
+.lucky-dialog {
+  width:min(420px,100%);
+}
+.lucky-value {
+  text-align:center;
+  margin:8px 0 12px;
+  font-size:18px;
+}
+.lucky-value strong {
+  color:var(--primary-theme-color,#226b70);
+  vertical-align:-3px;
+  margin-left:6px;
+  font-size:34px;
+  line-height:1;
+}
+/* 综合设置弹窗：常规设置 / 用户管理 / 工单管理 三个页签共用这个外壳。 */
+.settings-dialog {
+  width:min(1180px,100%);
+  max-height:min(880px,100dvh - 36px);
+}
+/* 排行榜弹窗：表格本身有 720px 最小宽度（.leaderboard-table），沿用和设置弹窗一样的宽度，
+   否则默认的 .modal 640px 会一直横向滚动。 */
+.leaderboard-dialog {
+  width:min(1180px,100%);
+  max-height:min(880px,100dvh - 36px);
+}
+/* 个人中心弹窗：一列功能入口，比设置弹窗窄——里面没有宽表格。 */
+.profile-dialog {
+  width:min(560px,100%);
+}
+/* 邀请码 / 激活码弹窗：原来是各占一整页（renderPageShell 那套页面骨架），搬进弹窗后沿用设置弹窗
+   这一档宽度——两边的表格都是 16 列，用默认的 .modal 640px 会一直横向滚动；里面的
+   .user-table-wrap 自带 overflow-x:auto，列多时横向滚动而不是把弹窗撑破。 */
+.invite-dialog,.activation-dialog {
+  width:min(1180px,100%);
+  max-height:min(880px,100dvh - 36px);
+}
+.profile-head {
+  background:#fffdf8;
+  border:1px solid #20242a1a;
+  border-radius:10px;
+  gap:4px;
+  margin-bottom:12px;
+  padding:12px 14px;
+  display:grid;
+}
+.profile-nickname {
+  font-size:17px;
+  line-height:1.2;
+}
+.profile-meta {
+  color:#58616a;
+  font-size:12px;
+}
+.profile-entries {
+  gap:8px;
+  display:grid;
+}
+.profile-entry {
+  text-align:left;
+  white-space:normal;
+  align-items:start;
+  gap:2px;
+  height:auto;
+  padding:10px 14px;
+  display:grid;
+}
+.profile-entry-name {
+  font-weight:700;
+}
+.profile-entry-note {
+  color:#58616a;
+  font-size:12px;
+  font-weight:400;
+  line-height:1.35;
+}
+/* 置灰的入口（没有对应权限）保留可读性，让人看得清「需要兑换解锁」这句提示。 */
+.profile-entry:disabled {
+  opacity:.55;
+  cursor:not-allowed;
+}
+.profile-footnote {
+  margin:12px 0 0;
+  font-size:12px;
+  line-height:1.45;
+}
+.settings-tabs {
+  border-bottom:1px solid #20242a1a;
+  flex-wrap:wrap;
+  gap:6px;
+  margin-bottom:14px;
+  padding-bottom:8px;
+  display:flex;
+}
+.settings-tab {
+  color:#58616a;
+  background:#0000;
+  border:1px solid #0000;
+}
+.settings-tab.active {
+  color:var(--primary-theme-contrast,#fff);
+  background:var(--primary-theme-color,#226b70);
+  border-color:var(--primary-theme-color,#226b70);
+}
+.settings-pane {
+  min-width:0;
+}
+.settings-toolbar {
+  flex-wrap:wrap;
+  gap:8px;
+  margin-bottom:12px;
+  display:flex;
+}
+.settings-group {
+  gap:14px;
+  display:grid;
+}
+.settings-row {
+  background:#fffdf8;
+  border:1px solid #20242a1a;
+  border-radius:10px;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;
+  gap:16px;
+  padding:14px 16px;
+  display:grid;
+}
+.settings-row-text {
+  gap:4px;
+  min-width:0;
+  display:grid;
+}
+.settings-row-text strong {
+  font-size:15px;
+}
+.settings-row-text span {
+  color:#58616a;
+  font-size:13px;
+}
+.settings-theme-controls {
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px;
+  display:flex;
+}
+.settings-theme-controls input[type=color] {
+  cursor:pointer;
+  background:#fffdf8;
+  border:1px solid #20242a29;
+  border-radius:8px;
+  width:52px;
+  height:38px;
+  padding:3px;
+}
+.settings-theme-controls input[type=text] {
+  background:#fffdf8;
+  border:1px solid #20242a29;
+  border-radius:8px;
+  width:116px;
+  min-height:38px;
+  padding:8px 10px;
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+  text-transform:lowercase;
+}
+@media (width<=600px) {
+  .settings-dialog {
+    max-height:100dvh;
+  }
+  .settings-row {
+    grid-template-columns:minmax(0,1fr);
+  }
+}
 .modal-grid {
-  grid-template-columns: 1fr 1fr;
-  align-items: start;
+  grid-template-columns:1fr 1fr;
+  align-items:start;
 }
-
-.modal-grid .field,
-.point-distribution-grid .field {
-  align-content: start;
+.modal-grid .field,.point-distribution-grid .field {
+  align-content:start;
 }
-
 .field.wide {
-  grid-column: 1 / -1;
+  grid-column:1/-1;
 }
-
-.invite-grant-fields,
-.invite-permission-fields,
-.activation-grant-fields,
-.ban-field-group {
-  display: contents;
+.invite-grant-fields,.invite-permission-fields,.activation-grant-fields,.ban-field-group {
+  display:contents;
 }
-
 .compound-input {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px;
-  gap: 8px;
+  grid-template-columns:minmax(0,1fr) 96px;
+  gap:8px;
+  display:grid;
 }
-
-.compound-input > span {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 38px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(32, 36, 42, 0.16);
-  background: #fffdf8;
-  color: #58616a;
-  font-size: 13px;
+.compound-input>span {
+  color:#58616a;
+  background:#fffdf8;
+  border:1px solid #20242a29;
+  border-radius:8px;
+  justify-content:center;
+  align-items:center;
+  min-height:38px;
+  padding:8px 10px;
+  font-size:13px;
+  display:inline-flex;
 }
-
 .date-input-group {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  min-width: 0;
+  grid-template-columns:minmax(0,1fr) auto;
+  gap:8px;
+  min-width:0;
+  display:grid;
 }
-
 .date-input-group input {
-  min-width: 0;
-  max-width: 100%;
+  min-width:0;
+  max-width:100%;
 }
-
 .date-input-group .btn {
-  min-width: 58px;
+  min-width:58px;
 }
-
 .form-error {
-  padding: 9px 10px;
-  margin-bottom: 10px;
-  border-radius: 8px;
-  background: #ffe8e2;
-  color: #9a3329;
+  color:#9a3329;
+  background:#ffe8e2;
+  border-radius:8px;
+  margin-bottom:10px;
+  padding:9px 10px;
 }
-
 .modal-actions {
-  max-height: 420px;
+  max-height:420px;
 }
-
-.modal > .top-actions,
-.modal > .field + .top-actions,
-.modal > .setup-grid + .top-actions {
-  margin-top: 14px;
+.modal>.top-actions,.modal>.field+.top-actions,.modal>.setup-grid+.top-actions {
+  margin-top:14px;
 }
-
 .preset-form-actions {
-  margin-top: 18px !important;
+  margin-top:18px!important;
 }
-
 .reserved-codes-dialog {
-  width: min(680px, 96vw);
+  width:min(680px,96vw);
 }
-
 .reserved-code-list {
-  display: grid;
-  gap: 8px;
-  max-height: min(42vh, 360px);
-  overflow: auto;
-  padding: 2px;
+  gap:8px;
+  max-height:min(42vh,360px);
+  padding:2px;
+  display:grid;
+  overflow:auto;
 }
-
-.reserved-code-item,
-.reserved-code-add {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px;
-  border: 1px solid rgba(183, 130, 8, 0.22);
-  border-radius: 10px;
-  background: linear-gradient(135deg, #fffdf5, #fff5d9);
+.reserved-code-item,.reserved-code-add {
+  background:linear-gradient(135deg,#fffdf5,#fff5d9);
+  border:1px solid #b7820838;
+  border-radius:10px;
+  align-items:center;
+  gap:10px;
+  padding:10px;
+  display:flex;
 }
-
-.reserved-code-item > strong {
-  color: #a56f00;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+.reserved-code-item>strong {
+  color:#a56f00;
+  font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere;
 }
-
-.reserved-code-item > input {
-  min-width: 0;
-  flex: 1 1 150px;
+.reserved-code-item>input {
+  flex:150px;
+  min-width:0;
 }
-
 .reserved-code-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  margin-left: auto;
+  flex-wrap:wrap;
+  justify-content:flex-end;
+  gap:6px;
+  margin-left:auto;
+  display:flex;
 }
-
 .reserved-code-add {
-  margin-top: 14px;
-  align-items: flex-end;
-  flex-wrap: nowrap;
+  flex-wrap:nowrap;
+  align-items:flex-end;
+  margin-top:14px;
 }
-
 .reserved-code-add .field {
-  flex: 1 1 240px;
-  min-width: 0;
+  flex:240px;
+  min-width:0;
 }
-
-.reserved-code-add .field input,
-.reserved-code-add > .btn {
-  box-sizing: border-box;
-  height: 44px;
-  min-height: 44px;
+.reserved-code-add .field input,.reserved-code-add>.btn {
+  box-sizing:border-box;
+  height:44px;
+  min-height:44px;
 }
-
+/* 昵称可能很长，这里给它一个上限 + 省略号：右侧按钮组的总宽度必须可预期，
+   否则「管理」这一组会把顶栏中列（倒计时触发器）挤到没地方站。 */
 .account-chip {
-  font-weight: 800;
+  justify-content:center;
+  align-items:center;
+  max-width:120px;
+  min-width:0;
+  overflow:hidden;
+  font-weight:800;
+  display:inline-flex;
 }
-
+.account-chip>span {
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  overflow:hidden;
+}
 .account-menu {
-  position: relative;
-  z-index: 30;
+  z-index:30;
+  position:relative;
 }
-
+/* 账号菜单和「管理」菜单是同一个顶栏里的两个下拉，外观必须是同一套：
+   圆角 / 间距 / 毛玻璃底色对齐 .top-menu-popover，菜单项同样是「纯文字项 + hover 变色」。 */
 .account-menu-popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 120;
-  width: max-content;
-  min-width: 136px;
-  display: grid;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid rgba(32, 36, 42, 0.14);
-  border-radius: 8px;
-  background: #fffdf8;
-  box-shadow: 0 16px 36px rgba(32, 36, 42, 0.2);
+  -webkit-backdrop-filter:blur(16px);
+  backdrop-filter:blur(16px);
+  z-index:120;
+  background:#fffcf6f7;
+  border:1px solid #20242a1a;
+  border-radius:12px;
+  gap:2px;
+  width:max-content;
+  min-width:148px;
+  padding:6px;
+  display:grid;
+  position:absolute;
+  top:calc(100% + 8px);
+  right:0;
+  box-shadow:0 18px 40px #20242a2b, 0 2px 6px #20242a1a;
 }
-
+/* 菜单项：抹掉 .btn 的米色底和描边，字号跟顶栏按钮同一个变量（起始界面的账号菜单也用它）。
+   内边距 / 字重 / 悬浮色和 .top-menu-popover 的菜单项保持一致，两个下拉看起来是同一套。 */
 .account-menu-popover .btn {
-  width: 100%;
+  justify-content:flex-start;
+  align-items:center;
+  text-align:left;
+  color:#252b31;
+  background:none;
+  border:0;
+  border-radius:8px;
+  width:100%;
+  padding:10px 16px;
+  font-size:var(--topbar-font);
+  font-family:inherit;
+  font-weight:var(--topbar-weight);
+  line-height:1.3;
+  transition:background-color .15s ease, color .15s ease;
+  display:flex;
 }
-
+.account-menu-popover .btn:hover {
+  background:#20242a14;
+}
+.account-menu-popover .btn.danger {
+  color:#a4392c;
+}
+.account-menu-popover .btn.danger:hover {
+  color:#8c2d22;
+  background:#b63e321a;
+}
 .global-settings-save {
-  margin-top: 14px !important;
+  margin-top:14px!important;
 }
-
 .preset-table-wrap {
-  width: 100%;
-  max-height: 320px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding-inline: 0;
-  border: 1px solid rgba(32, 36, 42, 0.12);
-  border-radius: 8px;
-  background: #fffdf8;
+  overscroll-behavior:contain;
+  background:#fffdf8;
+  border:1px solid #20242a1f;
+  border-radius:8px;
+  width:100%;
+  max-height:320px;
+  padding-inline:0;
+  overflow:auto;
 }
-
 .preset-table {
-  width: 100%;
-  min-width: 680px;
-  margin: 0;
-  border-collapse: collapse;
-  table-layout: fixed;
+  border-collapse:collapse;
+  table-layout:fixed;
+  width:100%;
+  min-width:680px;
+  margin:0;
 }
-
-.preset-table th,
-.preset-table td {
-  padding: 9px 10px;
-  border-bottom: 1px solid rgba(32, 36, 42, 0.1);
-  text-align: left;
-  vertical-align: middle;
-  white-space: nowrap;
+.preset-table th,.preset-table td {
+  text-align:left;
+  vertical-align:middle;
+  white-space:nowrap;
+  border-bottom:1px solid #20242a1a;
+  padding:9px 10px;
 }
-
 .preset-table th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: #f4eee4;
-  color: #4b545c;
-  font-size: 12px;
-  font-weight: 800;
+  z-index:1;
+  color:#4b545c;
+  background:#f4eee4;
+  font-size:12px;
+  font-weight:800;
+  position:sticky;
+  top:0;
 }
-
-.preset-table th:nth-child(1),
-.preset-table td:nth-child(1) {
-  width: 28%;
+.preset-table th:first-child,.preset-table td:first-child {
+  width:28%;
 }
-
-.preset-table th:nth-child(2),
-.preset-table td:nth-child(2) {
-  width: 12%;
+.preset-table th:nth-child(2),.preset-table td:nth-child(2) {
+  width:12%;
 }
-
-.preset-table th:nth-child(3),
-.preset-table td:nth-child(3) {
-  width: 20%;
+.preset-table th:nth-child(3),.preset-table td:nth-child(3) {
+  width:20%;
 }
-
-.preset-table th:nth-child(4),
-.preset-table td:nth-child(4) {
-  width: 40%;
+.preset-table th:nth-child(4),.preset-table td:nth-child(4) {
+  width:40%;
 }
-
 .preset-table tbody tr:last-child td {
-  border-bottom: 0;
+  border-bottom:0;
 }
-
 .preset-table td:first-child {
-  font-weight: 800;
+  font-weight:800;
 }
-
 .preset-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: nowrap;
-  gap: 6px;
+  flex-wrap:nowrap;
+  align-items:center;
+  gap:6px;
+  display:flex;
 }
-
 .preset-actions .btn {
-  min-height: 34px;
+  min-height:34px;
 }
-
 .advanced-json-notice {
-  margin: 12px 0;
-  padding: 12px 14px;
-  border: 1px solid rgba(161, 103, 25, 0.34);
-  border-radius: 10px;
-  background: rgba(245, 196, 92, 0.18);
-  color: #6b4912;
-  font-weight: 700;
-  line-height: 1.5;
+  color:#6b4912;
+  background:#f5c45c2e;
+  border:1px solid #a1671957;
+  border-radius:10px;
+  margin:12px 0;
+  padding:12px 14px;
+  font-weight:700;
+  line-height:1.5;
 }
-
 .rules-tabs .is-locked {
-  border-style: dashed;
+  border-style:dashed;
 }
-
 .rules-tab-lock {
-  margin-left: 4px;
-  padding: 1px 4px;
-  border-radius: 999px;
-  background: rgba(161, 103, 25, 0.18);
-  color: #6b4912;
-  font-size: 10px;
-  font-weight: 800;
+  color:#6b4912;
+  background:#a167192e;
+  border-radius:999px;
+  margin-left:4px;
+  padding:1px 4px;
+  font-size:10px;
+  font-weight:800;
 }
-
 .user-title {
-  display: inline-block;
-  margin-top: 2px;
-  font-size: 11px;
+  margin-top:2px;
+  font-size:11px;
+  display:inline-block;
 }
-
 .user-modal {
-  width: min(1180px, 100%);
+  width:min(1180px,100%);
 }
-
 .management-shell {
-  grid-template-rows: auto 1fr;
+  grid-template-rows:auto 1fr;
 }
-
 .management-page {
-  min-width: 0;
-  padding: 18px clamp(10px, 3vw, 28px);
-  overflow: auto;
+  min-width:0;
+  padding:18px clamp(10px,3vw,28px);
+  overflow:auto;
 }
-
 .user-table-wrap {
-  width: 100%;
-  overflow-x: auto;
-  padding-inline: 0;
-  margin-inline: auto;
+  width:100%;
+  margin-inline:auto;
+  padding-inline:0;
+  overflow-x:auto;
 }
-
 .user-table {
-  width: max(100%, 1080px);
-  border-collapse: collapse;
-  background: #fffaf2;
-  -webkit-text-size-adjust: none;
-  text-size-adjust: none;
+  border-collapse:collapse;
+  -webkit-text-size-adjust:none;
+  -moz-text-size-adjust:none;
+  text-size-adjust:none;
+  background:#fffaf2;
+  width:max(100%,1080px);
 }
-
-.user-table th,
-.user-table td {
-  padding: 8px;
-  border-bottom: 1px solid rgba(32, 36, 42, 0.1);
-  text-align: left;
-  vertical-align: top;
-  font-size: 13px;
-  white-space: nowrap;
+.user-table th,.user-table td {
+  text-align:left;
+  vertical-align:top;
+  white-space:nowrap;
+  border-bottom:1px solid #20242a1a;
+  padding:8px;
+  font-size:13px;
 }
-
 .user-table th {
-  color: #58616a;
-  font-size: 12px;
-  font-weight: 800;
+  color:#58616a;
+  font-size:12px;
+  font-weight:800;
 }
-
 .leaderboard-summary {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 16px;
-  margin-bottom: 12px;
+  justify-content:space-between;
+  align-items:flex-end;
+  gap:16px;
+  margin-bottom:12px;
+  display:flex;
 }
-
 .leaderboard-summary .leaderboard-title {
-  font-size: 20px;
+  font-size:20px;
 }
-
 .leaderboard-stats {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-  color: #69727b;
-  font-size: 14px;
+  color:#69727b;
+  flex-direction:column;
+  align-items:flex-end;
+  gap:4px;
+  font-size:14px;
+  display:flex;
 }
-
 .leaderboard-summary span {
-  color: #69727b;
+  color:#69727b;
 }
-
 .leaderboard-table {
-  width: max(100%, 720px);
+  width:max(100%,720px);
 }
-
 .leaderboard-self td {
-  background: #dff1ed;
-  color: #163f42;
-  font-weight: 800;
+  color:#163f42;
+  background:#dff1ed;
+  font-weight:800;
 }
-
 .leaderboard-self td:first-child {
-  box-shadow: inset 4px 0 #226b70;
+  box-shadow:inset 4px 0 #226b70;
 }
-
 .leaderboard-current {
-  margin-top: 18px;
+  margin-top:18px;
 }
-
 .win-music-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(120px, 1fr));
-  gap: 10px;
+  grid-template-columns:repeat(2,minmax(120px,1fr));
+  gap:10px;
+  display:grid;
 }
-
 .win-music-actions .btn {
-  width: 100%;
+  width:100%;
 }
-
 .win-music-limit {
-  margin: 12px 0 0;
-  font-size: 12px;
+  margin:12px 0 0;
+  font-size:12px;
 }
-
 .username-text {
-  color: #20242a;
+  color:#20242a;
 }
-
-.user-table td .btn + .btn {
-  margin-left: 6px;
+.user-table td .btn+.btn {
+  margin-left:6px;
 }
-
-.user-table input,
-.user-table select,
+.user-table input,.user-table select,.modal textarea {
+  min-width:120px;
+  min-height:34px;
+  padding:6px 8px;
+}
 .modal textarea {
-  min-width: 120px;
-  min-height: 34px;
-  padding: 6px 8px;
+  background:#fffdf8;
+  border:1px solid #20242a29;
+  border-radius:8px;
+  width:100%;
 }
-
-.modal textarea {
-  width: 100%;
-  border-radius: 8px;
-  border: 1px solid rgba(32, 36, 42, 0.16);
-  background: #fffdf8;
-}
-
 .compact-fields {
-  display: grid;
-  gap: 6px;
-  min-width: 210px;
+  gap:6px;
+  min-width:210px;
+  display:grid;
 }
-
-.username-cell,
-.username-tag {
-  display: block;
-  color: #69727b;
-  font-size: 11px;
+.username-cell,.username-tag {
+  color:#69727b;
+  font-size:11px;
+  display:block;
 }
-
 .edit-dialog {
-  width: min(760px, 100%);
+  width:min(760px,100%);
 }
-
 .disable-dialog {
-  width: min(640px, 100%);
+  width:min(640px,100%);
 }
-
 .kick-dialog {
-  width: min(460px, 100%);
+  width:min(460px,100%);
 }
-
 .room-edit-dialog {
-  width: min(620px, 100%);
-  background:
-    radial-gradient(circle at 92% 8%, rgba(198, 151, 47, 0.18), transparent 31%),
-    #fffdf8;
+  background:radial-gradient(circle at 92% 8%,#c6972f2e,#0000 31%),#fffdf8;
+  width:min(620px,100%);
 }
-
 .dialog-kicker {
-  display: block;
-  margin-bottom: 3px;
-  color: #226b70;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  color:#226b70;
+  letter-spacing:.14em;
+  text-transform:uppercase;
+  margin-bottom:3px;
+  font-size:11px;
+  font-weight:900;
+  display:block;
 }
-
 .room-edit-summary {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 9px;
-  margin: 18px 0;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:9px;
+  margin:18px 0;
+  display:grid;
 }
-
-.room-edit-summary > div {
-  display: grid;
-  gap: 4px;
-  padding: 12px;
-  border: 1px solid rgba(32, 36, 42, 0.08);
-  border-radius: 9px;
-  background: rgba(240, 232, 220, 0.72);
+.room-edit-summary>div {
+  background:#f0e8dcb8;
+  border:1px solid #20242a14;
+  border-radius:9px;
+  gap:4px;
+  padding:12px;
+  display:grid;
 }
-
-.room-edit-summary span,
-.room-edit-fields small {
-  color: #69727b;
-  font-size: 11px;
+.room-edit-summary span,.room-edit-fields small {
+  color:#69727b;
+  font-size:11px;
 }
-
 .room-edit-summary strong {
-  color: #20242a;
-  font-size: 22px;
+  color:#20242a;
+  font-size:22px;
 }
-
 .room-edit-fields {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns:repeat(2,minmax(0,1fr));
 }
-
 .room-edit-hint {
-  margin: 14px 0 0;
-  padding: 10px 12px;
-  border-left: 3px solid #c6972f;
-  border-radius: 0 8px 8px 0;
-  background: #fff4d9;
-  color: #61522d;
-  font-size: 12px;
+  color:#61522d;
+  background:#fff4d9;
+  border-left:3px solid #c6972f;
+  border-radius:0 8px 8px 0;
+  margin:14px 0 0;
+  padding:10px 12px;
+  font-size:12px;
 }
-
 .room-edit-notice {
-  width: min(480px, 100%);
-  display: grid;
-  grid-template-columns: 74px 1fr;
-  gap: 14px 18px;
-  align-items: center;
-  overflow: hidden;
-  background:
-    linear-gradient(135deg, rgba(34, 107, 112, 0.09), transparent 48%),
-    #fffdf8;
+  background:linear-gradient(135deg,#226b7017,#0000 48%),#fffdf8;
+  grid-template-columns:74px 1fr;
+  align-items:center;
+  gap:14px 18px;
+  width:min(480px,100%);
+  display:grid;
+  overflow:hidden;
 }
-
-.room-edit-notice .room-edit-summary,
-.room-edit-notice .top-actions {
-  grid-column: 1 / -1;
+.room-edit-notice .room-edit-summary,.room-edit-notice .top-actions {
+  grid-column:1/-1;
 }
-
 .room-edit-notice .room-edit-summary {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin: 4px 0 0;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  margin:4px 0 0;
 }
-
 .notice-orbit {
-  width: 68px;
-  height: 68px;
-  display: grid;
-  place-items: center;
-  border: 1px solid rgba(34, 107, 112, 0.22);
-  border-radius: 50%;
-  background: #226b70;
-  box-shadow: 0 0 0 8px rgba(34, 107, 112, 0.08);
-  color: white;
-  font-size: 12px;
-  font-weight: 900;
+  color:#fff;
+  background:#226b70;
+  border:1px solid #226b7038;
+  border-radius:50%;
+  place-items:center;
+  width:68px;
+  height:68px;
+  font-size:12px;
+  font-weight:900;
+  display:grid;
+  box-shadow:0 0 0 8px #226b7014;
 }
-
 .kick-target {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid rgba(32, 36, 42, 0.1);
-  border-radius: 8px;
-  background: #fffaf2;
+  background:#fffaf2;
+  border:1px solid #20242a1a;
+  border-radius:8px;
+  align-items:center;
+  gap:12px;
+  padding:14px;
+  display:flex;
 }
-
 .kick-target-mark {
-  width: 42px;
-  height: 42px;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  background: #226b70;
-  color: white;
-  font-weight: 900;
+  color:#fff;
+  background:#226b70;
+  border-radius:8px;
+  place-items:center;
+  width:42px;
+  height:42px;
+  font-weight:900;
+  display:grid;
 }
-
 .kick-target div {
-  display: grid;
-  gap: 3px;
+  gap:3px;
+  display:grid;
 }
-
 .kick-target small {
-  color: #69727b;
+  color:#69727b;
 }
-
 .ban-warning {
-  padding: 11px 12px;
-  margin-bottom: 12px;
-  border-radius: 8px;
-  background: #ffe8e2;
-  color: #842b22;
-  font-weight: 800;
+  color:#842b22;
+  background:#ffe8e2;
+  border-radius:8px;
+  margin-bottom:12px;
+  padding:11px 12px;
+  font-weight:800;
 }
-
 .leaderboard-only-warning {
-  background: #e3f1ee;
-  color: #205b5f;
+  color:#205b5f;
+  background:#e3f1ee;
 }
-
 .management-denied {
-  padding: 18px;
-  color: #842b22;
-  font-weight: 800;
+  color:#842b22;
+  padding:18px;
+  font-weight:800;
 }
-
 .is-hidden {
-  display: none !important;
+  display:none!important;
 }
-
 .password-confirm-backdrop {
-  z-index: 60;
-  background: rgba(32, 36, 42, 0.58);
+  z-index:60;
+  background:#20242a94;
 }
-
 .password-confirm-dialog {
-  width: min(440px, 100%);
+  width:min(440px,100%);
 }
-
 .soft-backdrop {
-  background: rgba(32, 36, 42, 0.2);
+  background:#20242a33;
 }
-
 .exchange-grid {
-  max-height: 360px;
+  max-height:360px;
 }
-
 .win-backdrop {
-  background:
-    radial-gradient(circle at center, rgba(198, 151, 47, 0.26), transparent 42%),
-    rgba(32, 36, 42, 0.55);
+  background:radial-gradient(circle,#c6972f42,#0000 42%),#20242a8c;
 }
-
 .win-modal {
-  text-align: center;
-  width: min(440px, 100%);
+  text-align:center;
+  width:min(440px,100%);
 }
-
 .win-modal.lost .winner-mark {
-  background: #808891;
-  box-shadow: 0 18px 42px rgba(90, 98, 106, 0.25);
+  background:#808891;
+  box-shadow:0 18px 42px #5a626a40;
 }
-
 .win-modal.lost h2 {
-  color: #5c646c;
+  color:#5c646c;
 }
-
 .winner-mark {
-  width: 76px;
-  height: 76px;
-  margin: 0 auto 12px;
-  border-radius: 8px;
-  display: grid;
-  place-items: center;
-  background: #c6972f;
-  color: #fff;
-  font-size: 38px;
-  font-weight: 900;
-  box-shadow: 0 18px 42px rgba(198, 151, 47, 0.32);
+  color:#fff;
+  background:#c6972f;
+  border-radius:8px;
+  place-items:center;
+  width:76px;
+  height:76px;
+  margin:0 auto 12px;
+  font-size:38px;
+  font-weight:900;
+  display:grid;
+  box-shadow:0 18px 42px #c6972f52;
 }
-
-@media (min-width: 901px) {
-  .play-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    min-height: 0;
-  }
-
-  .play-wrap .board {
-    flex: 1 1 0;
-    min-height: 0;
-    height: auto;
-  }
-
-  .play-wrap .handbar {
-    flex: 0 0 min(344px, calc(50% - 7px));
-    min-height: min(244px, calc(50% - 7px));
-    max-height: calc(50% - 7px);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .play-wrap .hand-layout {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow: hidden;
-    align-items: stretch;
-    grid-template-rows: minmax(0, 1fr);
-  }
-
-  .play-wrap .hand-layout > div:first-child {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-
-  .play-wrap .hand-layout .card-grid {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-  }
-}
-
-@media (max-width: 900px) {
-  .play-wrap {
-    display: contents;
-  }
-
-  .shell {
-    height: auto;
-    min-height: 100vh;
-    min-height: 100dvh;
-    overflow: visible;
-  }
-
-  .topbar {
-    grid-template-columns: 1fr auto;
-  }
-
-  .top-actions {
-    grid-column: 1 / -1;
-    justify-content: flex-start;
-  }
-
-  .layout,
-  .board,
-  .hand-layout,
-  .setup-grid,
-  .modal-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .rules-editor-dialog .rules-display-settings {
-    grid-template-columns: 1fr;
-  }
-
-  .rules-display-settings .field + .field {
-    padding-top: 14px;
-    padding-left: 0;
-    border-top: 1px solid rgba(34, 107, 112, 0.14);
-    border-left: 0;
-  }
-
-  .room-code-controls {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-  }
-
-  .reserved-code-item {
-    align-items: stretch;
-    flex-wrap: wrap;
-  }
-
-  .reserved-code-add {
-    align-items: flex-end;
-    flex-wrap: nowrap;
-  }
-
-  .reserved-code-actions {
-    width: 100%;
-    margin-left: 0;
-    justify-content: stretch;
-  }
-
-  .reserved-code-actions .btn,
-  .reserved-code-add > .btn {
-    flex: 1 1 auto;
-  }
-
-  .layout {
-    gap: 10px;
-    padding: 10px;
-  }
-
-  .sidebar {
-    position: static;
-    display: block;
-    overflow: visible;
-  }
-
-  .player-list {
-    overflow: visible;
-    max-height: none;
-  }
-
-  .log {
-    max-height: 180px;
-    min-height: 0;
-    overflow: auto;
-  }
-
-  .room-panel {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .room-edit-fields,
-  .room-edit-summary {
-    grid-template-columns: 1fr;
-  }
-
-  .room-edit-notice {
-    grid-template-columns: 56px 1fr;
-  }
-
-  .room-edit-notice .room-edit-summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .notice-orbit {
-    width: 52px;
-    height: 52px;
-    box-shadow: 0 0 0 5px rgba(34, 107, 112, 0.08);
-  }
-
-  .card {
-    width: 68px;
-    min-height: 88px;
-  }
-
-  .card .formula {
-    font-size: 15px;
-    transform: translateY(calc(-50% - 16.5px));
-  }
-
-  .card-stack {
-    --stack-dx: 9px;
-    width: calc(68px + (var(--stack-size, 1) - 1) * var(--stack-dx));
-    height: 96px;
-    min-height: 96px;
-  }
-
-  .card-stack .stack-layer {
-    width: 68px;
-    height: 96px;
-  }
-
-  .card-stack .stack-count {
-    font-size: 10px;
-    left: 5px;
-  }
-
-  .card-grid {
-    gap: 6px;
-  }
-
+@media (width>=901px) {
+  /* 手牌区（宽屏）：标题栏固定在上面，下面的手牌网格多行排列、自己纵向滚动。
+     手牌区高度 = 标题栏（含下边距）≈50px + 网格上限 calc(var(--card-height) * 2 + 20px)
+     + 手牌区上下内边距 28px；牌变小这一块跟着矮，省下来的高度全部给棋盘（.layout 的 1fr 行）。
+     网格的限高、折行和滚动都写在 .hand-layout .card-grid 那一条里，这里只负责竖着摆。 */
   .handbar {
-    min-height: 0;
-    padding: 10px;
+    flex-direction:column;
+    display:flex;
+    overflow:hidden;
   }
-
-  .handbar .hand-layout > div:first-child .card-grid {
-    max-height: min(40dvh, 340px);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 2px 2px 6px;
+  .hand-layout {
+    flex:auto;
+    grid-template-rows:minmax(0,1fr);
+    align-items:stretch;
+    min-height:0;
+    overflow:hidden;
   }
-
-  .handbar .actions {
-    min-height: 0;
-    max-height: min(42dvh, 360px);
-  }
-}
-
-.dialog-subtitle {
-  color: #6b7280;
-  font-size: 12px;
-  margin: 4px 0 12px;
-}
-
-.calculated-hint {
-  color: #6b7280;
-  font-size: 12px;
-  margin: 2px 0 0;
-}
-
-.modal-grid .field input,
-.modal-grid .field select,
-.modal-grid .field button,
-.modal-grid .date-input-group .btn,
-.point-distribution-grid .btn {
-  min-height: 38px;
-}
-
-.modal-grid .date-input-group,
-.bulk-grant-controls {
-  align-items: start;
-}
-
-.bulk-grant-toolbar {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  justify-content: flex-start;
-  margin-bottom: 10px;
-}
-
-.bulk-grant-controls {
-  display: grid;
-  grid-template-columns: minmax(140px, 0.8fr) minmax(200px, 1fr) auto;
-  gap: 10px;
-  margin-top: 14px;
-}
-
-.bulk-grant-controls .field {
-  min-width: 0;
-}
-
-.bulk-grant-controls input,
-.bulk-grant-controls select,
-.bulk-grant-controls .btn {
-  width: 100%;
-  min-height: 38px;
-}
-
-.bulk-grant-submit {
-  align-self: end;
-  min-width: 96px;
-}
-
-.bulk-user-select-table {
-  max-height: 360px;
-  overflow: auto;
-}
-
-.bulk-user-select-table .user-table,
-.bulk-grant-user-table {
-  width: 100%;
-  min-width: 600px;
-  table-layout: fixed;
-}
-
-.bulk-grant-user-table th,
-.bulk-grant-user-table td {
-  padding: 6px 8px;
-  vertical-align: middle;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bulk-grant-user-table .select-col {
-  width: 46px;
-  text-align: center;
-}
-
-.bulk-grant-user-table .numeric-col {
-  width: 104px;
-  text-align: right;
-}
-
-.bulk-user-select-table input[type="checkbox"],
-.bulk-select-all input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  min-width: 0;
-  min-height: 16px;
-  padding: 0;
-  box-sizing: content-box;
-  vertical-align: middle;
-}
-
-.bulk-select-all {
-  align-items: center;
-  display: inline-flex;
-  gap: 8px;
-  min-height: 38px;
-}
-
-.point-delta-positive {
-  color: #2f6f50;
-  font-weight: 800;
-}
-
-.point-delta-negative {
-  color: #b63e32;
-  font-weight: 800;
-}
-
-.point-delta-zero {
-  color: #6b7280;
-}
-
-@media (max-width: 760px) {
-  .bulk-grant-controls {
-    grid-template-columns: 1fr;
-  }
-
-  .bulk-grant-submit {
-    width: 100%;
+  .hand-layout>div:first-child {
+    flex-direction:column;
+    min-height:0;
+    display:flex;
   }
 }
-
-@media (max-width: 600px) {
-  .user-table th,
-  .user-table td,
-  .user-table th .btn,
-  .user-table td .btn,
-  .user-table input,
-  .user-table select {
-    font-size: 14px;
-    line-height: 1.45;
-  }
-
-  .user-table th {
-    font-weight: 800;
-  }
-
-  .user-table .management-expiry-column,
-  .user-table .management-permission-column {
-    font-size: 14px;
-    line-height: 1.45;
-  }
-
-  .rules-deck-table th,
-  .deal-fixed-table th,
-  .rules-deck-table td:first-child small,
-  .deal-fixed-table td:first-child small,
-  .rules-readonly-deck-table th,
-  .rules-readonly-deck-table td,
-  .preset-table td:nth-child(2),
-  .preset-table td:nth-child(3),
-  .preset-table .btn {
-    font-size: 14px;
-  }
-
+/* 状态胶囊收进下拉之后，顶栏在任何宽度下都是一行三列，这一档不再需要「拆成三行」：
+   只把 Logo 副标题（130 张化学反应牌 · 本地与联机）收掉，把宽度让给中间的触发器和右侧按钮组。
+   这一块只改顶栏自己的排布，页面其它部分（.layout / 手牌 / 棋盘）仍旧按 900px 那个断点走。 */
+@media (width<=1100px) {
   .topbar {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px;
-    padding: 9px 10px;
+    gap:8px;
   }
-
-  .brand {
-    gap: 8px;
-  }
-
-  .mark {
-    width: 34px;
-    height: 34px;
-    flex-basis: 34px;
-    border-radius: 10px;
-  }
-
-  .brand h1 {
-    font-size: 18px;
-  }
-
   .brand span {
-    display: none;
+    display:none;
   }
-
+}
+/* 窄屏兜底：Logo + 右侧按钮组几乎吃到中线时（临界值实测约 750px，这里留足余量），
+   绝对居中会把触发器压到按钮上。这一档退回「网格第 2 列」——在 Logo 与按钮组之间的
+   剩余空间里居中，也就是上一版的行为，小窗依旧不折行、不重叠。 */
+@media (width<=860px) {
+  .topbar-status {
+    position:static;
+    transform:none;
+    max-width:none;
+    grid-area:1/2/2/3;
+  }
+}
+@media (width<=900px) {
+  .shell {
+    height:auto;
+    min-height:100dvh;
+    overflow:visible;
+  }
+  .layout,.board,.hand-layout,.setup-grid,.modal-grid,.rules-editor-dialog .rules-display-settings {
+    grid-template-columns:1fr;
+  }
+  .rules-display-settings .field+.field {
+    border-top:1px solid #226b7024;
+    border-left:0;
+    padding-top:14px;
+    padding-left:0;
+  }
+  .room-code-controls {
+    grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);
+  }
+  .reserved-code-item {
+    flex-wrap:wrap;
+    align-items:stretch;
+  }
+  .reserved-code-add {
+    flex-wrap:nowrap;
+    align-items:flex-end;
+  }
+  .reserved-code-actions {
+    justify-content:stretch;
+    width:100%;
+    margin-left:0;
+  }
+  .reserved-code-actions .btn,.reserved-code-add>.btn {
+    flex:auto;
+  }
+  .layout {
+    grid-template-rows:none;
+    gap:10px;
+    padding:10px;
+  }
+  /* 窄屏仍然不换行：对手席改成横向滑动的一行（每张卡固定宽度，手指左右滑），
+     我的头像占满一行。 */
+  .opponents-row {
+    justify-content:flex-start;
+    overflow-x:auto;
+  }
+  .opponents-row>.player {
+    flex:0 0 168px;
+    max-width:none;
+  }
+  /* 窄屏标题栏里的席位卡仍然是按内容收窄的（.hand-head .self-seat>.player 权重更高，
+     压得住上面这条 width:100%），只是把标题栏的下边距再收 2px，多留一行牌的位置。 */
+  .self-seat>.player {
+    width:100%;
+  }
+  .hand-head {
+    margin-bottom:6px;
+  }
+  .room-edit-fields,.room-edit-summary {
+    grid-template-columns:1fr;
+  }
+  .room-edit-notice {
+    grid-template-columns:56px 1fr;
+  }
+  .room-edit-notice .room-edit-summary {
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+  .notice-orbit {
+    width:52px;
+    height:52px;
+    box-shadow:0 0 0 5px #226b7014;
+  }
+  /* 窄屏不再给牌单独一套尺寸：尺寸只由 app.ts 的 updateCardSizes() 给（手牌 76×106、
+     溶液区 69×97），这里只把牌与牌之间的间距收窄。
+     ≤768px 的手牌改用多行 + 纵向滚动，见前面「手牌：≤768px」那一段。 */
+  .card-grid {
+    gap:6px;
+  }
+  /* 手牌区在窄屏只是把内边距收窄：多行排列 + 两排限高（card-height × 2 + 20px）+ 纵向滚动
+     全部沿用 .hand-layout .card-grid 那一条，这里不再覆盖。 */
+  .handbar {
+    padding:10px;
+  }
+  /* 对局固定上下席位，中间的记录和牌区独立滚动。矮窗口保留一张完整的牌高。 */
+  .shell:has(.layout.playing) {
+    height:100dvh;
+    min-height:760px;
+  }
+  .layout.playing {
+    grid-template-rows:auto minmax(0,1fr) auto;
+    gap:6px;
+  }
+  .playing .board {
+    grid-template-rows:repeat(2,minmax(0,1fr));
+    gap:6px;
+  }
+  .playing .zone { padding:8px 12px; }
+  .playing .zone-head { margin-bottom:5px; }
+  .playing .solution-zone { min-height:0; }
+  .playing .removal-fx { position:absolute; min-height:0; }
+  .playing .handbar {
+    height:clamp(196px,25dvh,284px);
+    display:flex;
+    flex-direction:column;
+    overflow:hidden;
+  }
+  .playing .hand-layout, .playing .hand-layout>div {
+    min-height:0;
+    display:flex;
+    flex-direction:column;
+    overflow:auto;
+  }
+  /* 保留给重新设计后的合法操作栏（当前渲染已被跳过）。 */
+  .handbar .actions {
+    min-height:0;
+    max-height:min(42dvh,360px);
+  }
+}
+.dialog-subtitle {
+  color:#6b7280;
+  margin:4px 0 12px;
+  font-size:12px;
+}
+.calculated-hint {
+  color:#6b7280;
+  margin:2px 0 0;
+  font-size:12px;
+}
+.modal-grid .field input,.modal-grid .field select,.modal-grid .field button,.modal-grid .date-input-group .btn,.point-distribution-grid .btn {
+  min-height:38px;
+}
+.modal-grid .date-input-group,.bulk-grant-controls {
+  align-items:start;
+}
+.bulk-grant-toolbar {
+  flex-wrap:wrap;
+  justify-content:flex-start;
+  align-items:center;
+  gap:10px;
+  margin-bottom:10px;
+  display:flex;
+}
+.bulk-grant-controls {
+  grid-template-columns:minmax(140px,.8fr) minmax(200px,1fr) auto;
+  gap:10px;
+  margin-top:14px;
+  display:grid;
+}
+.bulk-grant-controls .field {
+  min-width:0;
+}
+.bulk-grant-controls input,.bulk-grant-controls select,.bulk-grant-controls .btn {
+  width:100%;
+  min-height:38px;
+}
+.bulk-grant-submit {
+  align-self:end;
+  min-width:96px;
+}
+.bulk-user-select-table {
+  max-height:360px;
+  overflow:auto;
+}
+.bulk-user-select-table .user-table,.bulk-grant-user-table {
+  table-layout:fixed;
+  width:100%;
+  min-width:600px;
+}
+.bulk-grant-user-table th,.bulk-grant-user-table td {
+  vertical-align:middle;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  padding:6px 8px;
+  overflow:hidden;
+}
+.bulk-grant-user-table .select-col {
+  text-align:center;
+  width:46px;
+}
+.bulk-grant-user-table .numeric-col {
+  text-align:right;
+  width:104px;
+}
+.bulk-user-select-table input[type=checkbox],.bulk-select-all input[type=checkbox] {
+  box-sizing:content-box;
+  vertical-align:middle;
+  width:16px;
+  min-width:0;
+  height:16px;
+  min-height:16px;
+  padding:0;
+}
+.bulk-select-all {
+  align-items:center;
+  gap:8px;
+  min-height:38px;
+  display:inline-flex;
+}
+.point-delta-positive {
+  color:#2f6f50;
+  font-weight:800;
+}
+.point-delta-negative {
+  color:#b63e32;
+  font-weight:800;
+}
+.point-delta-zero {
+  color:#6b7280;
+}
+@media (width<=760px) {
+  .bulk-grant-controls {
+    grid-template-columns:1fr;
+  }
+  .bulk-grant-submit {
+    width:100%;
+  }
+}
+@media (width<=600px) {
+  .user-table th,.user-table td,.user-table th .btn,.user-table td .btn,.user-table input,.user-table select {
+    font-size:14px;
+    line-height:1.45;
+  }
+  .user-table th {
+    font-weight:800;
+  }
+  .user-table .management-expiry-column,.user-table .management-permission-column {
+    font-size:14px;
+    line-height:1.45;
+  }
+  .rules-deck-table th,.deal-fixed-table th,.rules-deck-table td:first-child small,.deal-fixed-table td:first-child small,.rules-readonly-deck-table th,.rules-readonly-deck-table td,.preset-table td:nth-child(2),.preset-table td:nth-child(3),.preset-table .btn {
+    font-size:14px;
+  }
+  /* 手机上顶栏仍然是一行三列：Logo 方块 / 倒计时触发器 / 按钮组。
+     原来这里把按钮组拆成单独一行、还开了横向滚动——那样既会折行、又会裁掉绝对定位的下拉。
+     现在四件套按实际宽度压进一行：Logo 只留方块、按钮内边距和昵称宽度各收一点；
+     这一行不再有 overflow，两个下拉恢复成相对各自按钮的绝对定位。 */
+  .topbar {
+    grid-template-columns:auto minmax(0,1fr) auto;
+    gap:6px;
+    padding:9px 10px;
+  }
+  .brand {
+    gap:8px;
+  }
+  .mark {
+    border-radius:10px;
+    flex-basis:34px;
+    width:34px;
+    height:34px;
+  }
+  /* Logo 只留方块：标题 + 副标题整块收掉（副标题在 1100 那档已经收过一次）。
+     标题那 70 多像素让出来，正好够按钮组不折行。 */
+  .brand>div {
+    display:none;
+  }
   .timer {
-    min-width: 76px;
-    padding: 6px 9px;
-    border-radius: 10px;
+    border-radius:999px;
+    min-width:0;
+    padding:5px 11px;
   }
-
-  .timer strong {
-    font-size: 21px;
+  .topbar>.top-actions {
+    flex-wrap:nowrap;
+    justify-content:flex-end;
+    gap:4px;
+    min-width:0;
   }
-
-  .topbar > .top-actions {
-    width: calc(100vw - 20px);
-    grid-column: 1 / -1;
-    flex-wrap: nowrap;
-    justify-content: flex-start;
-    gap: 6px;
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
-    scrollbar-width: none;
-    padding-bottom: 1px;
+  .topbar>.top-actions .btn {
+    padding-inline:11px;
   }
-
-  .topbar > .top-actions::-webkit-scrollbar {
-    display: none;
+  /* 「用户 / 排行榜 / 设置 / 管理」四件套要挤进同一行：间隙压到 4px、昵称再收窄一点；
+     420px 以下还有一档更紧的（见下面那条 @media）。 */
+  .topbar>.top-actions .account-chip {
+    max-width:100px;
   }
-
-  .topbar > .top-actions > * {
-    flex: 0 0 auto;
+  /* 状态下拉在窄屏跟着视口收窄，别顶出屏幕。 */
+  .status-menu-popover {
+    min-width:176px;
+    max-width:calc(100vw - 20px);
   }
-
-  /* The action strip scrolls horizontally on phones; an absolute popover inside it
-     would be clipped. Keep the account menu in the viewport's overlay layer and
-     anchor it to the screen's left edge so it stays predictable after strip scrolling. */
-  .account-menu-popover {
-    position: fixed;
-    top: max(104px, calc(env(safe-area-inset-top) + 96px));
-    right: auto;
-    left: max(10px, env(safe-area-inset-left));
-    min-width: 176px;
-    max-width: calc(100vw - 20px);
-    z-index: 200;
+  /* 触屏上菜单项要够高：44px 的点击区，左右内边距和桌面版一样是 16px，文字不会贴边。 */
+  .top-menu-popover .btn,
+  .top-menu-popover .player-kick {
+    min-height:44px;
+    padding:10px 16px;
   }
-
-  .btn,
-  .action-btn,
-  .player-kick {
-    min-height: 44px;
+  .account-menu-popover .btn {
+    min-height:44px;
+    padding:10px 16px;
   }
-
-  .room-exit,
-  .player-kick {
-    padding-inline: 12px;
+  /* 420px 以下：「管理」那一组还是会顶到行尾，间隙 / 昵称 / 按钮内边距再各收一点；
+     倒计时只留秒数——谁在出牌下拉里能看到，这一格是最后还能让出宽度的地方。 */
+  @media (width<=420px) {
+    .topbar>.top-actions {
+      gap:2px;
+    }
+    .topbar>.top-actions .btn {
+      padding-inline:10px;
+    }
+    .topbar>.top-actions .account-chip {
+      max-width:84px;
+    }
+    .status-trigger .timer span {
+      display:none;
+    }
   }
-
+  .btn,.action-btn,.player-kick {
+    min-height:44px;
+  }
+  .room-exit,.player-kick {
+    padding-inline:12px;
+  }
   .request-notice {
-    align-items: stretch;
-    flex-wrap: wrap;
-    margin: 8px 10px 0;
+    flex-wrap:wrap;
+    align-items:stretch;
+    margin:8px 10px 0;
   }
-
   .request-notice span {
-    flex: 1 1 100%;
-    white-space: normal;
+    white-space:normal;
+    flex:100%;
   }
-
   .request-notice .btn {
-    width: 100%;
-    margin-left: 0;
+    width:100%;
+    margin-left:0;
   }
-
-  .room-panel {
-    padding: 10px;
+  /* 触屏状态下拉的每一行抬高到 40px：竖排列表要能用手指点准，
+     桌面那档 30px 只适合鼠标（下拉本身在手机上不再是横向滚动条，不会被裁掉）。 */
+  .status-chip {
+    min-height:40px;
+    padding:6px 12px;
   }
-
-  .room-stats {
-    gap: 5px;
-  }
-
-  .room-stats span {
-    min-height: 28px;
-  }
-
   .modal-backdrop {
-    min-height: 100dvh;
-    place-items: center;
-    overflow-y: auto;
-    padding: 0;
+    place-items:center;
+    min-height:100dvh;
+    padding:0;
+    overflow-y:auto;
   }
-
   .modal {
-    width: 100%;
-    max-height: 100dvh;
-    padding:
-      max(14px, env(safe-area-inset-top))
-      max(14px, env(safe-area-inset-right))
-      max(14px, env(safe-area-inset-bottom))
-      max(14px, env(safe-area-inset-left));
-    border-radius: 0;
+    width:100%;
+    max-height:100dvh;
+    padding:max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+    border-radius:0;
   }
-
   .modal-head {
-    align-items: flex-start;
+    align-items:flex-start;
   }
-
-  .modal-head > div {
-    min-width: 0;
+  .modal-head>div {
+    min-width:0;
   }
-
-  .modal-head h2,
-  .win-modal h2 {
-    font-size: 20px;
-    overflow-wrap: anywhere;
+  .modal-head h2,.win-modal h2 {
+    overflow-wrap:anywhere;
+    font-size:20px;
   }
-
-  .modal.rules-editor-dialog,
-  .rules-view-dialog {
-    width: 100%;
-    max-height: 100dvh;
+  .modal.rules-editor-dialog,.rules-view-dialog {
+    width:100%;
+    max-height:100dvh;
   }
-
   .modal.rules-editor-dialog.rules-editor-table-page {
-    width: 100%;
+    width:100%;
   }
-
   .rules-tabs {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
-    scrollbar-width: none;
-    margin: 8px -4px 12px;
-    padding: 2px 4px 5px;
+    overscroll-behavior-inline:contain;
+    scrollbar-width:none;
+    flex-wrap:nowrap;
+    margin:8px -4px 12px;
+    padding:2px 4px 5px;
+    overflow-x:auto;
   }
-
   .rules-tabs::-webkit-scrollbar {
-    display: none;
+    display:none;
   }
-
   .rules-tabs .btn {
-    flex: 0 0 auto;
+    flex:none;
   }
-
-  .rules-picker,
-  .rules-deck-toolbar,
-  .rules-deck-add,
-  .deal-seat-head {
-    align-items: stretch;
-    flex-direction: column;
+  .rules-picker,.rules-deck-toolbar,.rules-deck-add,.deal-seat-head {
+    flex-direction:column;
+    align-items:stretch;
   }
-
   .uniform-deal-option {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 6px;
-    padding: 11px 12px;
+    flex-direction:column;
+    align-items:stretch;
+    gap:6px;
+    padding:11px 12px;
   }
-
   .uniform-deal-option .checkbox-label {
-    min-height: 44px;
+    min-height:44px;
   }
-
   .uniform-deal-option small {
-    max-width: none;
-    text-align: left;
+    text-align:left;
+    max-width:none;
   }
-
   .global-deal-fill {
-    max-width: none;
+    max-width:none;
   }
-
   .rules-editor-dialog .rules-display-settings {
-    gap: 12px;
-    margin-bottom: 16px;
-    padding: 12px;
-    border-radius: 10px;
+    border-radius:10px;
+    gap:12px;
+    margin-bottom:16px;
+    padding:12px;
   }
-
-  .rules-deck-toolbar select,
-  .rules-deck-add select,
-  .rules-deck-add .btn,
+  .rules-deck-toolbar select,.rules-deck-add select,.rules-deck-add .btn,.deal-seat-head label {
+    width:100%;
+  }
   .deal-seat-head label {
-    width: 100%;
+    white-space:nowrap;
+    grid-template-columns:max-content minmax(0,1fr);
+    gap:8px;
+    min-width:0;
+    display:grid;
   }
-
-  .deal-seat-head label {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: 8px;
-    min-width: 0;
-    white-space: nowrap;
+  .deal-seat-head label>span {
+    white-space:nowrap;
   }
-
-  .deal-seat-head label > span {
-    white-space: nowrap;
-  }
-
   .deal-seat-head label input {
-    width: auto;
-    min-width: 0;
-    min-height: 34px;
+    width:auto;
+    min-width:0;
+    min-height:34px;
   }
-
   .rules-table-wrap {
-    max-width: 100%;
-    overflow-x: auto;
-    padding-inline: 0;
+    max-width:100%;
+    padding-inline:0;
+    overflow-x:auto;
   }
-
   .rules-count-cell {
-    gap: 3px;
+    gap:3px;
   }
-
   .quantity-step-btn {
-    width: 27px;
-    height: 34px;
-    min-width: 27px;
-    min-height: 34px;
+    width:27px;
+    min-width:27px;
+    height:34px;
+    min-height:34px;
   }
-
   .deck-count-input {
-    width: 40px;
-    height: 34px;
-    min-height: 34px;
+    width:40px;
+    height:34px;
+    min-height:34px;
   }
-
-  .rules-deck-table,
-  .deal-fixed-table {
-    width: 100%;
-    table-layout: fixed;
-    display: table;
+  .rules-deck-table,.deal-fixed-table {
+    table-layout:fixed;
+    width:100%;
+    display:table;
   }
-
   .rules-deck-table {
-    min-width: 239px;
+    min-width:239px;
   }
-
-  .rules-deck-table col:nth-child(1) {
-    width: 37%;
+  .rules-deck-table col:first-child {
+    width:37%;
   }
-
   .rules-deck-table .rules-deck-type-column {
-    display: none;
+    display:none;
   }
-
   .rules-deck-table col:nth-child(3) {
-    width: 42%;
+    width:42%;
   }
-
   .rules-deck-table col:nth-child(4) {
-    width: 21%;
+    width:21%;
   }
-
   .deal-fixed-table {
-    min-width: 239px;
+    min-width:239px;
   }
-
-  .deal-fixed-table col:nth-child(1) {
-    width: 37%;
+  .deal-fixed-table col:first-child {
+    width:37%;
   }
-
   .deal-fixed-table col:nth-child(2) {
-    width: 42%;
+    width:42%;
   }
-
   .deal-fixed-table col:nth-child(3) {
-    width: 21%;
+    width:21%;
   }
-
-  .rules-deck-table thead,
-  .deal-fixed-table thead {
-    display: table-header-group;
+  .rules-deck-table thead,.deal-fixed-table thead {
+    display:table-header-group;
   }
-
-  .rules-deck-table tbody,
-  .deal-fixed-table tbody {
-    display: table-row-group;
+  .rules-deck-table tbody,.deal-fixed-table tbody {
+    display:table-row-group;
   }
-
-  .rules-deck-table tr,
-  .deal-fixed-table tr {
-    display: table-row;
+  .rules-deck-table tr,.deal-fixed-table tr {
+    display:table-row;
   }
-
-  .rules-deck-table th,
-  .rules-deck-table td,
-  .deal-fixed-table th,
-  .deal-fixed-table td {
-    display: table-cell;
-    min-width: 0;
-    padding: 5px 1px;
-    white-space: nowrap;
-    overflow-wrap: normal;
+  .rules-deck-table th,.rules-deck-table td,.deal-fixed-table th,.deal-fixed-table td {
+    white-space:nowrap;
+    overflow-wrap:normal;
+    min-width:0;
+    padding:5px 1px;
+    display:table-cell;
   }
-
-  .rules-deck-table td:last-child,
-  .rules-deck-table th:last-child,
-  .deal-fixed-table td:last-child,
-  .deal-fixed-table th:last-child,
-  .rules-readonly-deck-table td:last-child,
-  .rules-readonly-deck-table th:last-child,
-  .preset-table td:last-child,
-  .preset-table th:last-child,
-  .user-table td:last-child,
-  .user-table th:last-child {
-    padding-inline-end: 8px;
+  .rules-deck-table td:last-child,.rules-deck-table th:last-child,.deal-fixed-table td:last-child,.deal-fixed-table th:last-child,.rules-readonly-deck-table td:last-child,.rules-readonly-deck-table th:last-child,.preset-table td:last-child,.preset-table th:last-child,.user-table td:last-child,.user-table th:last-child {
+    padding-inline-end:8px;
   }
-
-  .rules-deck-table td:first-child,
-  .rules-deck-table th:first-child,
-  .deal-fixed-table td:first-child,
-  .deal-fixed-table th:first-child,
-  .rules-readonly-deck-table td:first-child,
-  .rules-readonly-deck-table th:first-child,
-  .user-table td:first-child,
-  .user-table th:first-child {
-    padding-inline-start: 8px;
+  .rules-deck-table td:first-child,.rules-deck-table th:first-child,.deal-fixed-table td:first-child,.deal-fixed-table th:first-child,.rules-readonly-deck-table td:first-child,.rules-readonly-deck-table th:first-child,.user-table td:first-child,.user-table th:first-child {
+    padding-inline-start:8px;
   }
-
-  .preset-table td:first-child,
-  .preset-table th:first-child {
-    padding-inline-start: 0;
+  .preset-table td:first-child,.preset-table th:first-child {
+    padding-inline-start:0;
   }
-
-  .rules-deck-table td:last-child .btn,
-  .deal-fixed-table td:last-child .btn {
-    height: 34px;
-    min-height: 34px;
-    padding-inline: 6px;
+  .rules-deck-table td:last-child .btn,.deal-fixed-table td:last-child .btn {
+    height:34px;
+    min-height:34px;
+    padding-inline:6px;
   }
-
-  .rules-deck-table th:nth-child(3),
-  .rules-deck-table td:nth-child(3),
-  .deal-fixed-table th:nth-child(2),
-  .deal-fixed-table td:nth-child(2) {
-    padding-inline: 0;
+  .rules-deck-table th:nth-child(3),.rules-deck-table td:nth-child(3),.deal-fixed-table th:nth-child(2),.deal-fixed-table td:nth-child(2) {
+    padding-inline:0;
   }
-
-  .rules-deck-table th:first-child,
-  .rules-deck-table td:first-child,
-  .deal-fixed-table th:first-child,
-  .deal-fixed-table td:first-child {
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .rules-deck-table th:first-child,.rules-deck-table td:first-child,.deal-fixed-table th:first-child,.deal-fixed-table td:first-child {
+    text-overflow:ellipsis;
+    overflow:hidden;
   }
-
-  .rules-deck-table td:first-child small,
-  .deal-fixed-table td:first-child small {
-    display: none;
+  .rules-deck-table td:first-child small,.deal-fixed-table td:first-child small {
+    display:none;
   }
-
-  .rules-readonly-deck-table th,
-  .rules-readonly-deck-table td {
-    display: table-cell;
-    padding: 8px 7px;
-    font-size: 14px;
+  .rules-readonly-deck-table th,.rules-readonly-deck-table td {
+    padding:8px 7px;
+    font-size:14px;
+    display:table-cell;
   }
-
   .deal-seat {
-    padding: 10px;
+    padding:10px;
   }
-
   .deal-fixed-wrap {
-    max-height: 260px;
+    max-height:260px;
   }
-
   .rules-card-list {
-    max-height: 190px;
+    max-height:190px;
   }
-
   .rules-card-item {
-    align-items: center;
-    flex-direction: row;
-    min-height: 44px;
-    white-space: nowrap;
+    white-space:nowrap;
+    flex-direction:row;
+    align-items:center;
+    min-height:44px;
   }
-
-  .rules-card-item > span {
-    flex: 1 1 auto;
-    width: auto;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    overflow-wrap: normal;
+  .rules-card-item>span {
+    text-overflow:ellipsis;
+    overflow-wrap:normal;
+    flex:auto;
+    width:auto;
+    overflow:hidden;
   }
-
-  .rules-card-item > small {
-    max-width: 46%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .rules-card-item>small {
+    text-overflow:ellipsis;
+    white-space:nowrap;
+    max-width:46%;
+    overflow:hidden;
   }
-
   .preset-table-wrap {
-    max-height: none;
-    overflow: visible;
-    border: 0;
-    background: transparent;
+    background:0 0;
+    border:0;
+    max-height:none;
+    overflow:visible;
   }
-
-  .preset-table,
-  .preset-table tbody,
-  .preset-table tr,
-  .preset-table th,
-  .preset-table td {
-    display: block;
-    min-width: 0;
+  .preset-table,.preset-table tbody,.preset-table tr,.preset-table th,.preset-table td {
+    min-width:0;
+    display:block;
   }
-
   .preset-table thead {
-    display: none;
+    display:none;
   }
-
   .preset-table tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 7px 10px;
-    padding: 12px;
-    border: 1px solid rgba(32, 36, 42, 0.12);
-    border-radius: 10px;
-    background: #fffdf8;
+    background:#fffdf8;
+    border:1px solid #20242a1f;
+    border-radius:10px;
+    grid-template-columns:minmax(0,1fr) auto;
+    gap:7px 10px;
+    padding:12px;
+    display:grid;
   }
-
   .preset-table tbody {
-    display: grid;
-    gap: 10px;
+    gap:10px;
+    display:grid;
   }
-
   .preset-table td {
-    padding: 0;
-    border: 0;
+    border:0;
+    padding:0;
   }
-
-  .preset-table td:nth-child(2),
+  .preset-table td:nth-child(2),.preset-table td:nth-child(3) {
+    color:#69727b;
+    text-align:right;
+    font-size:14px;
+  }
+  .preset-table td:nth-child(2):before,.preset-table td:nth-child(3):before {
+    content:attr(data-label) "：";
+    color:#69727b;
+    margin-right:4px;
+  }
   .preset-table td:nth-child(3) {
-    color: #69727b;
-    font-size: 14px;
-    text-align: right;
+    text-align:left;
+    grid-column:1/-1;
   }
-
-  .preset-table td:nth-child(2)::before,
-  .preset-table td:nth-child(3)::before {
-    content: attr(data-label) "：";
-    margin-right: 4px;
-    color: #69727b;
-  }
-
-  .preset-table td:nth-child(3) {
-    grid-column: 1 / -1;
-    text-align: left;
-  }
-
   .preset-table .preset-actions {
-    grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-column:1/-1;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    display:grid;
   }
-
   .preset-actions .btn {
-    width: 100%;
+    width:100%;
   }
-
-  .rules-card-detail > .top-actions,
-  .rules-card-detail .top-actions {
-    display: grid;
-    grid-template-columns: 1fr;
+  .rules-card-detail>.top-actions,.rules-card-detail .top-actions {
+    grid-template-columns:1fr;
+    display:grid;
   }
-
   .rules-card-detail .top-actions .btn {
-    width: 100%;
+    width:100%;
   }
-
   .display-order-item {
-    align-items: flex-start;
-    padding: 8px;
+    align-items:flex-start;
+    padding:8px;
   }
-
   .rules-display-order-list .display-order-item {
-    align-items: center;
+    align-items:center;
   }
-
   .display-order-item .order-cat {
-    flex: 0 0 auto;
+    flex:none;
   }
-
   .rules-editor-footer {
-    position: static;
-    bottom: auto;
-    z-index: auto;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    margin: 14px 0 0;
-    padding: 12px 0 max(12px, env(safe-area-inset-bottom));
-    border-top: 1px solid rgba(32, 36, 42, 0.12);
-    background: transparent;
-    box-shadow: none;
+    z-index:auto;
+    padding:12px 0 max(12px, env(safe-area-inset-bottom));
+    box-shadow:none;
+    background:0 0;
+    border-top:1px solid #20242a1f;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    margin:14px 0 0;
+    display:grid;
+    position:static;
+    bottom:auto;
   }
-
   .rules-editor-footer .muted {
-    grid-column: 1 / -1;
+    grid-column:1/-1;
   }
-
   .rules-editor-footer .btn {
-    width: 100%;
-    padding-inline: 8px;
+    width:100%;
+    padding-inline:8px;
   }
-
   .rules-display-page .rules-editor-footer {
-    position: static;
-    margin-top: 14px;
-    box-shadow: none;
+    box-shadow:none;
+    margin-top:14px;
+    position:static;
   }
-
   .rules-display-settings .checkbox-label {
-    font-size: 17px;
+    font-size:17px;
   }
-
-  .rules-display-settings small,
-  .rules-display-order-help {
-    font-size: 13px;
-    line-height: 1.55;
+  .rules-display-settings small,.rules-display-order-help {
+    font-size:13px;
+    line-height:1.55;
   }
-
   .rules-display-max-stack #reMaxStack {
-    width: min(180px, 100%);
-    min-height: 42px;
+    width:min(180px,100%);
+    min-height:42px;
   }
-
   .rules-display-order-head {
-    margin-bottom: 6px;
-    padding-bottom: 7px;
-    font-size: 16px;
+    margin-bottom:6px;
+    padding-bottom:7px;
+    font-size:16px;
   }
-
   .rules-display-order-head .btn {
-    min-height: 40px;
-    padding: 6px 11px;
-    font-size: 14px;
+    min-height:40px;
+    padding:6px 11px;
+    font-size:14px;
   }
-
   .rules-display-order-help {
-    margin-bottom: 8px;
+    margin-bottom:8px;
   }
-
   .rules-display-order-list {
-    max-height: min(280px, 32dvh);
-    gap: 5px;
-    padding: 5px;
+    gap:5px;
+    max-height:min(280px,32dvh);
+    padding:5px;
   }
-
   .rules-display-order-list .display-order-item {
-    min-height: 42px;
-    padding: 7px 9px 7px 8px;
-    gap: 8px;
-    font-size: 14px;
+    gap:8px;
+    min-height:42px;
+    padding:7px 9px 7px 8px;
+    font-size:14px;
   }
-
   .rules-display-order-list .display-order-item .order-index {
-    min-width: 20px;
-    font-size: 12px;
+    min-width:20px;
+    font-size:12px;
   }
-
   .rules-display-order-list .display-order-item .order-cat {
-    padding: 2px 7px;
-    font-size: 12px;
+    padding:2px 7px;
+    font-size:12px;
   }
-
   .credits-row {
-    grid-template-columns: 1fr;
-    gap: 2px;
+    grid-template-columns:1fr;
+    gap:2px;
   }
-
   .credits-row strong {
-    text-align: left;
+    text-align:left;
+  }
+}
+.lobby-bg {
+  z-index:0;
+  pointer-events:none;
+  background:radial-gradient(120% 80% at 50% 0,#226b7029,#226b7000 68%),linear-gradient(#efe7d9,#f7f1e7 46%,#efe6d6);
+  position:fixed;
+  inset:0;
+  overflow:hidden;
+}
+.lobby-bg-layer {
+  will-change:transform;
+  width:0;
+  height:0;
+  animation:lobby-bg-scroll var(--bg-slide-duration,20s) linear infinite;
+  position:absolute;
+  top:0;
+  left:0;
+}
+.bg-card-slot {
+  transform-origin:50%;
+  position:absolute;
+  top:0;
+  left:0;
+}
+.lobby-bg .bg-card {
+  border-bottom:0;
+  border-left:0;
+  border-right:0;
+  margin:0;
+  box-shadow:0 6px 14px #20242a0f;
+}
+@keyframes lobby-bg-scroll {
+  0% {
+    transform:translate3d(0,0,0);
+  }
+  to {
+    transform:translate3d(var(--bg-slide-x,420px), var(--bg-slide-y,420px), 0);
+  }
+}
+/* ==========================================================================
+   起始界面（本地游戏 / 联机游戏 / 加入房间）
+   背景是随机方向、随机速度循环滚动的牌面幕布（.lobby-bg，挂在 #app 之外）。
+   标题牌与全部入口统一收在左下角一组，整体扁平毛玻璃。
+   ========================================================================== */
+.start-screen {
+  z-index:1;
+  background:0 0;
+  position:relative;
+}
+/* 起始界面不渲染顶栏（模板里没有 .topbar），这里顺手兜一下。 */
+.start-screen #timer {
+  display:none;
+}
+/* 彻底隐藏所有对局内的面板与区域，只留背景幕布：
+   .sidebar（出牌记录 / 牌库 / 弃牌堆）、.opponents-row（对手席）、
+   .handbar（手牌区，含标题栏里我的席位卡 .self-seat——它现在挂在 .handbar 内部，
+   起始界面由 .handbar 一起隐藏，下面那行 .self-seat 是防止以后挪出来时的兜底）、
+   .board 及 .zone（「溶液区」「生成物区」，
+   .zone.panel 的半透明底色就是之前屏幕中部那条白色长条）。
+   顶栏（含倒计时和状态胶囊）在起始界面走的是另一支模板，本来就不输出。 */
+.start-screen .sidebar,
+.start-screen .opponents-row,
+.start-screen .self-seat,
+.start-screen .handbar,
+.start-screen .board,
+.start-screen .zone {
+  display:none;
+}
+/* 隐藏后 .layout 只剩一列，收掉为对局准备的双列布局与内边距。 */
+.start-screen .layout {
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr);
+  padding:0;
+}
+/* 屏幕正中整组：标题牌 + 三个主入口 + 音效 / 排行榜 / 个人入口。
+   垂直排列、组内整体居中；用 fixed + translate(-50%,-50%) 让整组
+   （含下面那排工具按钮）一起在视口正中，而不是只居中面板。 */
+.lobby-corner {
+  left:50%;
+  top:50%;
+  transform:translate(-50%,-50%);
+  z-index:6;
+  width:max-content;
+  max-width:min(300px,calc(100vw - 20px));
+  gap:10px;
+  justify-items:center;
+  display:grid;
+  position:fixed;
+}
+/* 面板与工具行共用一套毛玻璃：半透明白底 + 磨砂模糊 + 极细浅色边框，无投影。 */
+.lobby-center-panel,
+.lobby-tools {
+  background:rgba(255,255,255,0.4);
+  border:1px solid rgba(255,255,255,0.6);
+  -webkit-backdrop-filter:blur(12px);
+  backdrop-filter:blur(12px);
+}
+.lobby-center {
+  width:100%;
+  justify-items:center;
+  display:grid;
+}
+.lobby-center-panel {
+  width:100%;
+  gap:12px;
+  justify-items:center;
+  display:grid;
+  padding:14px 16px;
+  border-radius:14px;
+}
+/* 标题与 Ion 图标同一个整体，横排居中；图标本身不加任何规则，
+   尺寸与青绿→砖红渐变全部沿用 .mark 原始定义。 */
+.lobby-title {
+  text-align:left;
+  justify-content:center;
+  align-items:center;
+  gap:10px;
+  display:flex;
+}
+.lobby-title-text h1 {
+  letter-spacing:0.04em;
+  text-shadow:0 1px 0 #ffffffd9, 0 2px 6px #4d453a24;
+  margin:0;
+  font-size:clamp(24px,3.4vw,32px);
+  line-height:1.05;
+}
+.lobby-title-text span {
+  color:#69727b;
+  display:block;
+  margin-top:2px;
+  font-size:12px;
+}
+/* 三个主入口：窄栏内竖排，每行占满宽度。 */
+.lobby-actions-row {
+  width:100%;
+  gap:8px;
+  display:grid;
+}
+.lobby-actions-row>.btn {
+  width:100%;
+  min-height:44px;
+  padding:0 14px;
+  font-size:15px;
+}
+/* 起始界面所有按钮：扁平毛玻璃；hover / active 只改底色，不做位移。
+   必须用 `>` 限定在工具行的直属按钮上（设置 / 排行榜 / 账号芯片）：
+   账号菜单气泡是 .lobby-tools 的后代，用后代选择器会把气泡里的「退出登录」也洗成
+   半透明白底 + 白字，叠在 #fffdf8 的气泡上等于完全看不见。 */
+.lobby-actions-row>.btn,
+.lobby-tools>.btn,
+.lobby-tools>.account-menu>.btn {
+  background:rgba(255,255,255,0.42);
+  border:1px solid rgba(255,255,255,0.6);
+  border-radius:10px;
+  -webkit-backdrop-filter:blur(12px);
+  backdrop-filter:blur(12px);
+  box-shadow:none;
+  transition:background-color 0.15s ease, border-color 0.15s ease;
+}
+.lobby-actions-row>.btn:hover,
+.lobby-tools>.btn:hover,
+.lobby-tools>.account-menu>.btn:hover {
+  background:rgba(255,255,255,0.68);
+}
+.lobby-actions-row>.btn:active,
+.lobby-tools>.btn:active,
+.lobby-tools>.account-menu>.btn:active {
+  background:rgba(255,255,255,0.8);
+}
+/* 「联机游戏」只用略深的半透明底区分主次，同样是扁平的。
+   刻意写死颜色、不跟 --primary-theme-color 走：用户把主题色改成浅色时这个按钮会淡到看不出主次。 */
+.lobby-actions-row>.btn.primary {
+  color:#fff;
+  background:rgba(34,107,112,0.58);
+  border-color:rgba(255,255,255,0.5);
+}
+.lobby-actions-row>.btn.primary:hover {
+  background:rgba(34,107,112,0.72);
+}
+.lobby-actions-row>.btn.primary:active {
+  background:rgba(34,107,112,0.84);
+}
+/* 音效 / 排行榜 / 个人入口：同一组内横排、整体居中。 */
+.lobby-tools {
+  width:100%;
+  gap:8px;
+  flex-wrap:wrap;
+  justify-content:center;
+  align-items:center;
+  display:flex;
+  padding:8px 10px;
+  border-radius:14px;
+}
+.lobby-tools>.btn,
+.lobby-tools>.account-menu>.btn {
+  min-height:36px;
+  padding:0 12px;
+  font-size:14px;
+}
+.lobby-actions-row>.btn:focus-visible,
+.lobby-tools>.btn:focus-visible,
+.lobby-tools>.account-menu>.btn:focus-visible {
+  outline:2px solid rgba(34,107,112,0.75);
+  outline-offset:3px;
+}
+.start-screen .request-notice {
+  z-index:6;
+  position:relative;
+}
+@media (width<=600px) {
+  .lobby-corner {
+    gap:8px;
+    max-width:calc(100vw - 16px);
+  }
+  .lobby-center-panel {
+    gap:10px;
+    padding:12px 14px;
+  }
+  .lobby-title-text h1 {
+    font-size:22px;
+  }
+  .lobby-tools {
+    gap:6px;
+    padding:7px 8px;
+  }
+  .lobby-actions-row>.btn,
+  .lobby-tools>.btn,
+  .lobby-tools>.account-menu>.btn {
+    min-height:38px;
+    padding:0 10px;
+    font-size:14px;
+  }
+}
+/* ═══ 小窗（PC 窄/矮窗口，非手机竖屏）：手牌区高度锁死 ════════════════════════════════
+   症状：手牌一折行，.handbar 作为 .layout 的 auto 行就跟着长高，把中间的 1fr 行
+   （.board → 溶液区 / 生成物区）挤到 0；矮窗口里手牌甚至直接盖在棋盘上。
+   只动这一块，棋盘与牌的渲染逻辑一行没改：
+     1. max-height:30vh !important —— 手牌区最多占视口高度的 30%，其余 70% 归棋盘。
+        !important 是必须的：宽屏那条 .handbar { overflow:hidden } 和 grid 的 auto 行都想撑开它。
+     2. min-height:0 —— 同样必须写。.handbar 原本有 min-height:calc(牌高 + 90px)，
+        而 CSS 规定 min-height 压过 max-height，不归零的话 30vh 会被这条下限顶掉。
+     3. overflow-y:auto —— 放不下的牌在区内纵向滚动，不再把整块布局顶高；
+        overscroll-behavior 防止滚到底后把滚动传染给整页。
+     4. 牌高由这 30vh 反算：先扣掉标题栏 + 内边距（--hand-chrome 104px），剩下的高度
+        至少够放满一排牌，再 clamp 到 56-100px；宽 = 高 × .72，和 72×100 同一个比例，
+        牌只会等比变小，不会被压成扁片。视口高于约 680px 时算出来就是 100px，
+        桌面视觉和现在完全一致（1080 / 900 / 800 / 700 高都还是 72×100），只有矮窗口才缩。
+     5. 牌与整摞牌 flex:0 0 auto：宁可换行 + 滚动条，也不让 flex 把它们压扁。
+   中间战区的弹性在布局层已经是等价写法，不需要跟着改：
+     .layout 的行是 auto / minmax(0,1fr) / auto（棋盘吃满剩余），
+     .board { height:100%; min-height:0 }，
+     .zone { grid-template-rows:auto minmax(0,1fr); min-height:0 }
+     —— 就是 flex:1 + min-height:0 的网格版本。 */
+@media (min-width: 768px) {
+  .hand-area {
+    --hand-chrome:104px;
+    --hand-card-h:clamp(56px, calc(30vh - var(--hand-chrome)), 100px);
+    --hand-card-w:calc(var(--hand-card-h) * .72);
+    max-height:30vh !important;
+    min-height:0;
+    overflow-x:hidden;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+    scrollbar-width:thin;
+    scrollbar-color:#20242a33 transparent;
+  }
+  .playing .hand-area { height:clamp(190px,24vh,270px); }
+  .hand-area .card,
+  .hand-area .card-stack {
+    flex:0 0 auto;
+  }
+}
+/* ── 反应特效的金光（reaction-fx.ts 的 burst()） ──────────────────────────────────────
+   两种产物两种光，几何尺寸（width/height/transform/opacity）由 JS 给，这里只管颜色和光晕：
+     气体   → 青白色**冷光**，边沿泛青（box-shadow 两层：内层紧、外层散）
+     沉淀   → 耀眼**暖金**，范围比冷光再大一点（用户要求「亮度和范围适当调大」）
+   光球本身是一个 132px 的圆，JS 用 transform:scale() 从 0.34 放大到 1.45（约 45px → 191px），
+   box-shadow 和 background 都跟着 scale 一起放大，所以这里写的是「基准尺寸下的强度」。
+   z-index 由 JS 写（和克隆体层同一套常量，见 reaction-fx.ts 的 Z_GLOW）。 */
+.reaction-glow {
+  position: fixed;
+  left: 0;
+  top: 0;
+  margin: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  transform-origin: center center;
+  will-change: transform, opacity;
+  /* 光球不吃主题色：它表达的是「生成物的物态」，不是界面主色。 */
+  opacity: 0;
+}
+.reaction-glow--gas {
+  background: radial-gradient(circle, rgba(240,255,255,.98) 0%, rgba(150,244,255,.88) 36%, rgba(0,220,255,0) 72%);
+  box-shadow: 0 0 20px 8px rgba(0, 255, 255, .8), 0 0 52px 18px rgba(120, 240, 255, .45);
+}
+.reaction-glow--solid {
+  background: radial-gradient(circle, rgba(255,250,214,.99) 0%, rgba(255,215,90,.92) 34%, rgba(255,170,20,0) 74%);
+  box-shadow: 0 0 25px 10px rgba(255, 215, 0, .9), 0 0 68px 26px rgba(255, 170, 40, .5);
+}
+/* 系统要求减少动态效果时，reaction-fx.ts 根本不会创建光球；这条只是兜底。 */
+@media (prefers-reduced-motion: reduce) {
+  .reaction-glow {
+    display: none;
   }
 }
