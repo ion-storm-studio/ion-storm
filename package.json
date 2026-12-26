@@ -10,16 +10,24 @@
     "worker:build": "npm run build && tsc -p tsconfig.worker.json",
     "worker:demo": "npm run worker:build && wrangler dev",
     "worker:deploy": "npm run worker:build && wrangler deploy",
+    "android:add": "cap add android",
+    "android:sync": "npm run build && cap sync android",
+    "android:open": "cap open android",
+    "android:apk": "npm run android:sync && cd android && gradlew.bat assembleDebug",
     "start": "node dist/server/server.js",
     "ai:weights:sync": "tsx scripts/sync-advanced-ai-weights.ts",
     "custom:json:sync": "tsx scripts/sync-custom-json.ts"
   },
   "dependencies": {
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/core": "^9.0.0",
+    "csv-parse": "^7.0.3",
     "express": "^4.19.2",
     "redis": "^4.7.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.0.0",
     "@types/express": "^4.17.21",
     "@types/node": "^22.10.1",
     "@types/ws": "^8.5.13",

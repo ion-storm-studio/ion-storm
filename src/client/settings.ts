@@ -84,6 +84,15 @@ function renderGeneralSettingsPane(): string {
   return `
     <div class="settings-group">
       <div class="settings-row">
+        <strong>界面风格</strong>
+        <div class="style-picker" role="group" aria-label="界面风格">
+          ${[["warm", "暖"], ["cool", "冷"], ["dark", "暗"]].map(([id, name]) => {
+            const active = document.documentElement.dataset.style === id;
+            return `<button class="btn ${active ? "primary" : ""}" data-ui-style="${id}" aria-pressed="${active}">${name}</button>`;
+          }).join("")}
+        </div>
+      </div>
+      <div class="settings-row">
         <div class="settings-row-text"><strong>音效</strong><span>出牌、发牌与回合提示音；关闭后全部静音。</span></div>
         <button class="btn ${audio.enabled ? "primary" : ""}" data-act="sound">${audio.enabled ? "已开启" : "已关闭"}</button>
       </div>
@@ -158,7 +167,7 @@ function renderUserRow(user: PublicUser, self?: PublicUser): string {
   // 「专属房间号」「胜利音效」原本挤在这一列里，现在也归个人中心（renderProfileModal 的两个入口）。
   return `
     <tr class="user-row" data-user-id="${escapeAttr(user.id)}">
-      <td><strong style="color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong></td>
+      <td><strong class="nickname-text" style="--nickname-color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong></td>
       <td><span class="username-text">@${escapeHtml(user.username)}</span></td>
       <td>${user.gamesPlayed}</td>
       <td>${user.gamesWon}</td>

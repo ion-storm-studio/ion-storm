@@ -145,8 +145,17 @@ function appendCustomEvent(
     cumulativePoints: game.scoring?.total ?? 0,
     scoreMultiplier: currentGameLogMultiplier(game),
     remainingActionPoints: customLogRemainingActionPoints(game, player),
+    waitMs: game.eventLog.length > 0 ? Math.max(0, Date.now() - (game.eventLog[game.eventLog.length - 1]?.timestamp ?? Date.now())) : 0,
+    currentPlayerId: game.players[game.currentPlayer]?.id,
+    direction: game.direction,
+    status: game.status,
+    drawPileCount: game.zones.drawPile.length,
+    discardCards: game.zones.discard.map((card) => card.cardId),
   };
   game.eventLog.push(entry);
+  const snapshot = cloneCustomGame(game);
+  snapshot.eventLog = [];
+  entry.snapshot = snapshot;
   return entry;
 }
 

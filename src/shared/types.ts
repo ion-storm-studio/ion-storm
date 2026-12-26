@@ -114,6 +114,7 @@ export interface GameState {
   scoring?: GameScoringState;
   log: string[];
   eventLog?: GameEventLogEntry[];
+  chat?: ChatMessage[];
   /** 假设底注为 1 且无人开局加倍时，积分引擎当前应有的累计积分。 */
   logScoreMultiplier?: number;
   rngSeed: number;
@@ -122,7 +123,7 @@ export interface GameState {
 export interface GameEventLogEntry {
   sequence: number;
   timestamp: number;
-  category: "开局" | "玩家信息" | "发牌" | "操作" | "摸牌" | "反应" | "终局";
+  category: "开局" | "玩家信息" | "发牌" | "操作" | "摸牌" | "反应" | "聊天" | "终局";
   playerId?: PlayerId;
   username?: string;
   nickname?: string;
@@ -139,6 +140,23 @@ export interface GameEventLogEntry {
   cumulativePoints?: number;
   scoreMultiplier?: number;
   remainingActionPoints?: number;
+  /** 与上一条事件之间的真实等待时间，毫秒。 */
+  waitMs?: number;
+  currentPlayerId?: PlayerId;
+  direction?: 1 | -1;
+  status?: GameState["status"];
+  drawPileCount?: number;
+  discardCards?: CardId[];
+  /** 事件完成后的完整桌面快照，用于对局回放与复盘。 */
+  snapshot?: AnyGameState;
+}
+
+export interface ChatMessage {
+  id: string;
+  timestamp: number;
+  playerId?: PlayerId;
+  nickname: string;
+  text: string;
 }
 
 export interface GameScoringState {

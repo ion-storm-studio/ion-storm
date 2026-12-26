@@ -1,6 +1,7 @@
 import "./styles.css";
+import { openReplay } from "./replay.js";
 import { rankLegalActions } from "../shared/action-ranking.js";
-import { CARDS, FORMULA_HTML, LABELS, compareHandCards, isIon, totalCards } from "../shared/cards.js";
+import { CARDS, COLOR_IONS, FORMULA_HTML, LABELS, compareHandCards, isIon, totalCards } from "../shared/cards.js";
 import { AUTOMATED_ACTION_DELAY_MS, OPENING_EXCHANGE_MS, applyAction, createGame, createLocalRematch, currentPlayer, enumerateActions, findReactionTargets, maxInitialHandSize, previewEnoughReactionCount, previewFunctionCardEffect } from "../shared/engine.js";
 import { chooseBotAction } from "../shared/bot.js";
 import { compoundFormulaHtml } from "../shared/formula.js";
@@ -568,6 +569,7 @@ let activationCodes: ActivationCode[] = [];
 let activationRegisteredUserCount = 0;
 let activationModalError = "";
 let requests: UserRequestView[] = [];
+let lastSavedReplayId = "";
 let requestSeenThrough = 0;
 let ticketPageError = "";
 let leaderboard: LeaderboardResult | undefined;
@@ -838,6 +840,7 @@ installBridge({
     return count;
   },
 });
+document.documentElement.dataset.style = localStorage.getItem("ionStormStyle") ?? "cool";
 applyThemeColor(themeColor, false);
 render();
 void refreshAuth();
@@ -1016,7 +1019,7 @@ function renderProfileModal(): string {
       <section class="modal panel profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
         <div class="modal-head"><h2 id="profileTitle">个人中心</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
         <div class="profile-head">
-          <strong class="profile-nickname" style="color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong>
+          <strong class="profile-nickname nickname-text" style="--nickname-color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong>
           <span class="username-text">@${escapeHtml(user.username)}</span>
           <span class="profile-meta">${escapeHtml(user.subtitle ?? roleLabel(user.role))} · ${user.points} 积分 · 胜局 ${user.gamesWon}/${user.gamesPlayed}</span>
         </div>
@@ -1090,6 +1093,7 @@ function render(): void {
                  <button class="btn" data-act="open-local">本地游戏</button>
                  <button class="btn primary" data-act="open-online">联机游戏</button>
                  <button class="btn" data-act="open-join">加入房间</button>
+                 <button class="btn" data-act="open-replay">对局回放</button>
                </div>
              </div>
            </div>
@@ -1108,6 +1112,7 @@ function render(): void {
         <div class="top-actions">
           ${renderAccountControls()}
           <button class="btn" data-act="open-settings">设置</button>
+          <button class="btn" data-act="open-replay">对局回放</button>
           ${renderGameActions()}
         </div>
       </header>`}
@@ -1435,7 +1440,7 @@ function renderAccountControls(options: { leaderboard?: boolean; menuOnly?: bool
   const menu = `
     <div class="account-menu">
       <button class="btn account-chip" data-act="toggle-account-menu" aria-expanded="${accountMenuOpen}">
-        <span style="color:${escapeAttr(currentUser.nicknameColor)}">${escapeHtml(currentUser.nickname)}</span>
+        <span class="nickname-text" style="--nickname-color:${escapeAttr(currentUser.nicknameColor)}">${escapeHtml(currentUser.nickname)}</span>
       </button>
       ${accountMenuOpen && !hideExit
       ? `<div class="account-menu-popover">
@@ -1810,7 +1815,60 @@ function renderBoard(): string {
         <div class="card-grid products-zone">${renderProducts(zones?.products ?? [])}</div>
       </div>
     </section>
+    ${game?.chat?.length ? `<div class="chat-popups">${game.chat.slice(-4).map((message) => `<div class="chat-popup"><strong>${escapeHtml(message.nickname)}</strong><span>${escapeHtml(message.text)}</span></div>`).join("")}</div>` : ""}
+    ${mode === "online" && game?.status !== "ended" ? `<form class="chat-compose" id="chatCompose"><input id="chatInput" maxlength="300" placeholder="输入消息…" autocomplete="off" /><button class="btn primary" type="submit">发送</button></form>` : ""}
   `;
+}
+
+function updateReactionPreview(): void {
+  const selected = cardActionFlyout?.card;
+  const state = game;
+  const solutionTargets = new Set<CardId>();
+  const productTargets = new Set<string>();
+  if (selected && state && isCustomGame(state)) {
+    const owner = activeSeat();
+    if (owner) {
+      for (const action of actionsForPlayer(owner.id)) {
+        if (!isCustomLegalAction(action) || action.kind !== "play-ion" || !action.cardIds.includes(selected) || !action.targetId) continue;
+        const parts = action.targetId.split(":");
+        if (parts[0] === "solution" && parts[3]) solutionTargets.add(parts[3] as CardId);
+        else if (parts[0] === "product" && parts[1]) productTargets.add(parts[1]);
+      }
+    }
+  } else if (selected && state && !isCustomGame(state)) {
+    const markReactionTargets = (card: CardId, playedCount = 1) => {
+      for (const target of findReactionTargets(state, card, playedCount)) {
+        if (target.source === "solution") solutionTargets.add(target.tableCard);
+        else if (target.productId) productTargets.add(target.productId);
+      }
+    };
+    if (isIon(selected)) {
+      const handCount = activeSeat()?.hand.filter((item) => cardIdOf(item) === selected).length ?? 1;
+      markReactionTargets(selected, Math.max(1, handCount));
+    }
+    else if (selected === "Acid") markReactionTargets("H^+");
+    else if (selected === "Alkali") markReactionTargets("OH^-");
+    else if (selected === "Fade") {
+      for (const ion of state.zones.solution) if (COLOR_IONS.has(ion)) solutionTargets.add(ion);
+    } else if (selected === "Distill" && !state.zones.products.some((product) => product.kind === "solid" || product.kind === "micro" || product.kind === "gas" || product.kind === "special")) {
+      for (const ion of state.zones.solution) solutionTargets.add(ion);
+    } else if (selected === "Filter" || selected === "AirWashing") {
+      for (const product of state.zones.products) {
+        const matches = selected === "Filter"
+          ? product.kind === "solid" || product.kind === "micro" || product.cards.includes("Au") || product.cards.includes("U")
+          : product.kind === "gas";
+        if (matches) productTargets.add(product.id);
+      }
+    }
+  }
+  const solutionFormulas = new Set([...solutionTargets].map((id) => cardVisual(id).formula));
+  document.querySelectorAll<HTMLElement>(".solution-zone .card").forEach((element) => {
+    element.classList.toggle("reaction-target-highlight", solutionFormulas.has(element.querySelector(".formula")?.innerHTML?.trim() ?? ""));
+  });
+  document.querySelectorAll<HTMLElement>(".products-zone [data-product-id]").forEach((element) => {
+    const ids = (element.dataset.stackIds ?? element.dataset.productId ?? "").split(" ");
+    element.classList.toggle("reaction-target-highlight", ids.some((id) => productTargets.has(id)));
+  });
 }
 
 function renderEnoughControls(): string {
@@ -2087,9 +2145,9 @@ function renderModal(): string {
         <section class="modal panel credits-dialog" role="dialog" aria-modal="true" aria-labelledby="creditsTitle">
           <div class="modal-head"><h2 id="creditsTitle">项目信息</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
           <div class="credits-list">
-            <div class="credits-row"><strong>项目版本</strong><span>离子风暴开源版</span></div>
+            <div class="credits-row"><strong>项目版本</strong><span>离子风暴开源版 v1.1</span></div>
             <div class="credits-row"><strong>技术栈</strong><span>TypeScript、Vite、Node.js、Cloudflare Workers</span></div>
-            <strong class="credits-signature">最后更新日期（UTC+8）：2026-08-29</strong>
+            <strong class="credits-signature">最后更新日期（UTC+8）：2026-12-24 · v1.1</strong>
           </div>
         </section>
       </div>
@@ -2222,6 +2280,7 @@ function renderModal(): string {
   return "";
 }
 
+
 /**
  * 「用户管理」页签的内容，也就是管理员后台。原 renderUserPage() 的整块模板原样搬过来，
  * 只去掉 renderPageShell 那一层页面骨架，改为返回可直接塞进页签容器的 HTML。
@@ -2288,7 +2347,7 @@ function renderLeaderboardRow(entry: LeaderboardEntry, current: boolean): string
   return `
     <tr class="${current ? "leaderboard-self" : ""}">
       <td><strong>${entry.rank}</strong></td>
-      <td><strong style="color:${escapeAttr(entry.nicknameColor)}">${escapeHtml(entry.nickname)}</strong></td>
+      <td><strong class="nickname-text" style="--nickname-color:${escapeAttr(entry.nicknameColor)}">${escapeHtml(entry.nickname)}</strong></td>
       <td><span class="username-text">@${escapeHtml(entry.username)}</span></td>
       <td>${entry.points}</td>
       <td>${entry.gamesWon}/${entry.gamesPlayed}</td>
@@ -2556,6 +2615,33 @@ function bind(): void {
     const button = event.currentTarget as HTMLButtonElement;
     button.disabled = true;
     try { await submit(action); } finally { button.disabled = false; }
+  });
+  document.querySelector<HTMLFormElement>("#chatCompose")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = document.querySelector<HTMLInputElement>("#chatInput");
+    const text = input?.value.trim() ?? "";
+    if (!text || !room || !selfId) return;
+    input!.disabled = true;
+    try {
+      await sendOnlineMessage({ type: "chat", code: room.code, playerId: selfId, text }, `/api/rooms/${room.code}/chat`, { playerId: selfId, text });
+      input!.value = "";
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "发送消息失败");
+    } finally {
+      input!.disabled = false;
+      input!.focus();
+    }
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-ui-style]").forEach((button) => {
+    button.onclick = () => {
+      const style = button.dataset.uiStyle!;
+      document.documentElement.dataset.style = style;
+      localStorage.setItem("ionStormStyle", style);
+      document.querySelectorAll("[data-ui-style]").forEach((item) => {
+        item.classList.toggle("primary", item === button);
+        item.setAttribute("aria-pressed", String(item === button));
+      });
+    };
   });
   // 主题色取色器 / 十六进制输入框：边改边写 :root 的 CSS 变量，不重渲染（否则输入框会失焦）。
   document.querySelectorAll<HTMLInputElement>("[data-theme-color]").forEach((el) => {
@@ -3253,6 +3339,10 @@ function bind(): void {
 }
 
 async function handleAct(action: string, el?: HTMLElement): Promise<void> {
+  if (action === "open-replay") {
+    openReplay(currentUser?.id);
+    return;
+  }
   if (action === "clear-date") {
     const input = document.getElementById(el?.dataset.target ?? "") as HTMLInputElement | null;
     if (input) {
@@ -4018,6 +4108,7 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     exportGameLogCsv();
   }
 }
+
 
 function openSetupModal(kind: "local" | "online"): void {
   if (game?.winnerId) dismissedWinnerId = game.winnerId;
@@ -4810,6 +4901,11 @@ async function submit(action: RulesetAction | CustomActionIntent): Promise<void>
   // ── ④ 没有特效：原路径，立刻改状态 + 渲染 ────────────────────────────────────────
   const drewCards = trackDrawAnimation(result.game);
   game = result.game;
+  if (game.status === "ended" && currentUser && game.eventLog?.length && game.id !== lastSavedReplayId) {
+    lastSavedReplayId = game.id;
+    const frames = game.eventLog.filter((event) => event.snapshot).map((event) => ({ sequence: event.sequence, timestamp: event.timestamp, waitMs: event.waitMs ?? 0, game: event.snapshot! }));
+    void httpPost("/api/replays", { replay: { id: `replay_${game.id}`, gameId: game.id, createdAt: frames[0]?.timestamp ?? Date.now(), endedAt: frames.at(-1)?.timestamp ?? Date.now(), mode: game.mode, participants: game.players.map((player) => ({ accountId: player.accountId, playerId: player.id, nickname: player.nickname })), initial: frames[0]?.game, frames } }).catch(() => undefined);
+  }
   playActionSound(action, drewCards);
   playCustomAudioEvents(game);
   if (game.status === "ended" && previous.status !== "ended") void playWinnerMusic(game);
@@ -5173,6 +5269,7 @@ function toggleCardActionFlyout(anchor: HTMLElement, card: CardId): boolean {
   }
   cardActionFlyout = { card, index: resolvedIndex };
   cardActionFlyoutAnchor = anchor;
+  updateReactionPreview();
   renderCardActionFlyout();
   return true;
 }
@@ -5201,7 +5298,7 @@ function renderCardActionFlyout(): void {
       ? cardActionFlyoutActions
         .map(
           (action, actionIndex) =>
-            `<button class="action-btn ${isAdvancedAiSuggestedAction(action, ownerId) ? "ai-recommended" : ""}" data-flyout-action-index="${actionIndex}">${enoughHand ? `足量：与 ${isCustomLegalAction(action) ? action.count ?? action.instanceIds.length : action.type === "resolve-enough" ? action.count : 1} 张牌反应` : `${isAdvancedAiSuggestedAction(action, ownerId) ? "<strong>AI 建议</strong>" : ""}${describeAction(action)}`}</button>`,
+            `<button class="action-btn ${isAdvancedAiSuggestedAction(action, ownerId) ? "ai-recommended" : ""}" data-flyout-action-index="${actionIndex}">${enoughHand ? `足量：${isCustomLegalAction(action) ? action.count ?? action.instanceIds.length : action.type === "resolve-enough" ? action.count : 1} 张 ${formulaHtml(card)}，可反应 ${game && !isCustomGame(game) && !isCustomLegalAction(action) && action.type === "resolve-enough" ? previewEnoughReactionCount(game, card, action.count) : 0} 张` : `${isAdvancedAiSuggestedAction(action, ownerId) ? "<strong>AI 建议</strong>" : ""}${describeAction(action)}`}</button>`,
         )
         .join("")
       : `<p class="flyout-empty">当前没有合法操作</p>`}
@@ -5240,6 +5337,7 @@ function hideCardActionFlyout(): void {
   cardActionFlyout = null;
   cardActionFlyoutAnchor = null;
   cardActionFlyoutActions = [];
+  updateReactionPreview();
   const flyout = document.querySelector<HTMLElement>("#cardActionFlyout");
   if (!flyout) return;
   flyout.hidden = true;
@@ -5975,7 +6073,7 @@ function describeAction(action: RulesetAction): string {
     return target ? `杂质：${targetSourceHtml(target)} -> ${productKindName(target.kind)}` : "杂质：选择反应目标";
   }
   if (action.type === "resolve-enough") {
-    const reactiveCount = game ? previewEnoughReactionCount(game as GameState, action.card) : 0;
+    const reactiveCount = game && !isCustomGame(game) ? previewEnoughReactionCount(game, action.card, action.count) : 0;
     return `将 ${action.count} x ${formulaHtml(action.card)} 作为足量试剂放入溶液区，可与 ${reactiveCount} 张卡牌反应`;
   }
   if (action.type === "play-ion") {
@@ -7452,7 +7550,7 @@ function renderPlayerName(player: { nickname: string; profile?: PlayerProfile })
   const color = player.profile?.nicknameColor ?? player.profile?.color ?? "#000000";
   const name = player.profile?.nickname ?? player.nickname;
   const username = player.profile?.username;
-  return `<strong class="user-name" style="color:${escapeAttr(color)}">${escapeHtml(name)}</strong>${username ? `<br><small class="username-tag">@${escapeHtml(username)}</small>` : ""}`;
+  return `<strong class="user-name nickname-text" style="--nickname-color:${escapeAttr(color)}">${escapeHtml(name)}</strong>${username ? `<br><small class="username-tag">@${escapeHtml(username)}</small>` : ""}`;
 }
 
 function authUsernameValue(): string {

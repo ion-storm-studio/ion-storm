@@ -34,6 +34,13 @@ export function buildGameLogCsv(game: AnyGameState, roomCode = ""): string {
     "生成物区",
     ...(includePointColumns ? ["积分操作", "当前累计积分"] : []),
     "剩余出牌数",
+    "等待时间(毫秒)",
+    "当前玩家",
+    "方向",
+    "状态",
+    "剩余牌库数",
+    "弃牌堆",
+    "回放快照",
     "倍率",
     ...(custom
       ? ["归一化积分变化", "底注", "当前 stake", "最终 raw delta（每名败者）", "cap 缩放系数", "最终 delta（每名败者）", "赢家最终 delta", "是否实际结算账户积分"]
@@ -59,6 +66,13 @@ export function buildGameLogCsv(game: AnyGameState, roomCode = ""): string {
     formatProductGroups(event.productGroups ?? []),
     ...(includePointColumns ? [event.pointsOperation ?? "", String(event.cumulativePoints ?? game.scoring?.total ?? 0)] : []),
     String(event.remainingActionPoints ?? game.actionPoints ?? 0),
+    String(event.waitMs ?? 0),
+    event.currentPlayerId ?? "",
+    event.direction === undefined ? "" : String(event.direction),
+    event.status ?? "",
+    String(event.drawPileCount ?? 0),
+    (event.discardCards ?? []).map(cardLabel).join(" "),
+    event.snapshot ? JSON.stringify(event.snapshot) : "",
     formatGameLogMultiplier(event.scoreMultiplier ?? fallbackEventMultiplier(game, event)),
     ...(custom
       ? [

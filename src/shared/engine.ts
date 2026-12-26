@@ -135,6 +135,7 @@ export function createGame(options: CreateGameOptions): GameState {
           : undefined,
     log: ["游戏开始"],
     eventLog: [],
+    chat: [],
     logScoreMultiplier: 1,
     rngSeed: seed,
     turnTimeLimitMs: options.turnTimeLimitMs ?? TURN_MS,
@@ -182,6 +183,7 @@ export function createGame(options: CreateGameOptions): GameState {
     });
   }
   if (game.status === "playing") triggerTurnStart(game);
+  saveReplayFrame(game, game.eventLog!.at(-1)!);
   return game;
 }
 
@@ -367,11 +369,12 @@ export function applyAction(input: GameState, playerId: string, action: ActionIn
     game.status = "ended";
     game.winnerId = player.id;
     game.log.unshift(`${player.nickname} 获胜`);
-    appendGameEvent(game, player, {
+    const terminal = appendGameEvent(game, player, {
       category: "终局",
       operation: "对局结束",
       result: game.mode === "online" ? `${player.nickname} 获胜；累计积分 ${game.scoring?.total ?? 0}` : `${player.nickname} 获胜`,
     });
+    saveReplayFrame(game, terminal);
   }
   trimLog(game);
   return { ok: true, message: "ok", game };
@@ -498,6 +501,19 @@ function finalizeActionEvent(
   }
   event.scoreMultiplier = currentGameLogMultiplier(game);
   event.remainingActionPoints = logRemainingActionPoints(game, player);
+  saveReplayFrame(game, event);
+}
+
+function saveReplayFrame(game: GameState, event: GameEventLogEntry): void {
+  // Only playable frames count for timing; intermediate log lines are not playback steps.
+  const previous = game.eventLog?.slice(0, event.sequence - 1).reverse().find(entry => entry.snapshot);
+  event.waitMs = previous ? Math.max(0, event.timestamp - previous.timestamp) : 0;
+  event.currentPlayerId = game.players[game.currentPlayer]?.id;
+  event.direction = game.direction;
+  event.status = game.status;
+  event.drawPileCount = game.zones.drawPile.length;
+  event.discardCards = [...game.zones.discard];
+  event.snapshot = cloneGame({ ...game, eventLog: [] });
 }
 
 function logRemainingActionPoints(game: GameState, player: PlayerState | undefined): number {
@@ -1157,8 +1173,12 @@ function removeEnoughTargets(game: GameState, selectedCard: CardId): CardId[] {
   return removed;
 }
 
-export function previewEnoughReactionCount(game: GameState, selectedCard: CardId): number {
-  return removeEnoughTargets(cloneGame(game), selectedCard).length;
+export function previewEnoughReactionCount(game: GameState, selectedCard: CardId, selectedCount = 1): number {
+  const player = currentPlayer(game);
+  const result = applyAction(game, player.id, { type: "resolve-enough", card: selectedCard, count: selectedCount });
+  if (!result.ok) return 0;
+  const event = [...(result.game.eventLog ?? [])].reverse().find((entry) => entry.operation === "足量反应");
+  return event?.quantity ?? 0;
 }
 
 export function previewFunctionCardEffect(game: GameState, card: CardId): { count: number; unit: "cards" | "groups" } | undefined {

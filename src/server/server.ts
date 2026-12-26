@@ -20,9 +20,10 @@ import { calculateCustomSettlement } from "../shared/custom-settlement.js";
 import { PLATFORM_PRESET } from "../shared/generated/custom-json.generated.js";
 import { decodeStaticRequestPath, isProtectedAdvancedAiAssetPath, safeCookieValue } from "../shared/http-security.js";
 import { isCustomGame, normalizeRulesetMode } from "../shared/types.js";
-import type { AnyActionIntent, PlayerState, RoomCode } from "../shared/types.js";
+import type { AnyActionIntent, GameEventLogEntry, PlayerState, RoomCode } from "../shared/types.js";
 import { RoomStore, type Room, type RoomEditNotice, type RoomPlayer } from "./store.js";
 import { UserStore, type StoredUser } from "./users.js";
+import { ReplayStore, type ReplayRecord } from "./replay-store.js";
 
 type ClientMessage =
   | { type: "joinRoom"; code: RoomCode; nickname?: string; playerId?: string; token?: string }
@@ -37,7 +38,8 @@ type ClientMessage =
   | { type: "editRoom"; code: RoomCode; playerId: string; capacity: number; baseBet: number; initialHandSize?: number | null; turnTimeLimitSec?: number | null; openingExchangeSec?: number | null; customRules?: unknown }
   | { type: "leaveRoom"; code: RoomCode; playerId: string }
   | { type: "heartbeat"; code: RoomCode; playerId: string }
-  | { type: "leaveSeat"; code: RoomCode; playerId: string };
+  | { type: "leaveSeat"; code: RoomCode; playerId: string }
+  | { type: "chat"; code: RoomCode; playerId: string; text: string };
 
 interface SocketMeta {
   code?: RoomCode;
@@ -53,6 +55,7 @@ const MAX_WEBSOCKETS = 1_024;
 const wss = new WebSocketServer({ server: httpServer, path: "/ws", maxPayload: MAX_WEBSOCKET_PAYLOAD_BYTES });
 const store = new RoomStore();
 const users = new UserStore({ reservedRoomCodeIsOccupied: async (code) => Boolean(await store.get(code)) });
+const replays = new ReplayStore();
 const sockets = new Map<WebSocket, SocketMeta>();
 const socketJoinTimers = new Map<WebSocket, NodeJS.Timeout>();
 const timers = new Map<RoomCode, NodeJS.Timeout>();
@@ -121,6 +124,33 @@ app.post("/api/auth/logout", async (req, res) => {
 app.get("/api/auth/me", async (req, res) => {
   const user = await authFromRequest(req);
   res.json({ user: user ? users.publicFor(user, true, user) : undefined });
+});
+
+app.get("/api/replays", async (req, res) => {
+  const actor = await authFromRequest(req);
+  if (!actor) return res.status(401).json({ error: "请先登录" });
+  res.json({ replays: replays.listForAccount(actor.id) });
+});
+
+app.get("/api/replays/:id", async (req, res) => {
+  const actor = await authFromRequest(req);
+  if (!actor) return res.status(401).json({ error: "请先登录" });
+  const replay = replays.getForAccount(req.params.id, actor.id);
+  if (!replay) return res.status(404).json({ error: "回放不存在或无权查看" });
+  res.json({ replay });
+});
+
+app.post("/api/replays", async (req, res) => {
+  const actor = await authFromRequest(req);
+  if (!actor) return res.status(401).json({ error: "请先登录" });
+  const replay = req.body?.replay as ReplayRecord | undefined;
+  if (!replay || typeof replay.id !== "string" || !Array.isArray(replay.frames) || replay.frames.length === 0) {
+    return res.status(400).json({ error: "回放数据无效" });
+  }
+  const owned = replay.participants?.some((participant) => participant.accountId === actor.id);
+  if (!owned) return res.status(403).json({ error: "回放参与者与当前账号不匹配" });
+  await replays.save(replay);
+  res.json({ ok: true, id: replay.id });
 });
 
 app.post("/api/advanced-ai/access", async (req, res) => {
@@ -814,6 +844,22 @@ app.post("/api/rooms/:code/action", async (req, res) => {
   }
 });
 
+app.post("/api/rooms/:code/chat", async (req, res) => {
+  try {
+    const room = await mustRoom(req.params.code);
+    const actor = await authFromRequest(req);
+    if (!actor) return res.status(401).json({ error: "请先登录" });
+    const playerId = String(req.body.playerId ?? "");
+    ensureActionAccount(room, playerId, actor.id);
+    appendChatMessage(room, playerId, String(req.body.text ?? ""));
+    await store.set(room);
+    broadcastRoom(room);
+    res.json(roomPayload(room, playerId));
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : "发送消息失败" });
+  }
+});
+
 app.post("/api/rooms/:code/cancel-autoplay", async (req, res) => {
   try {
     const room = await mustRoom(req.params.code);
@@ -1066,6 +1112,7 @@ wss.on("error", (error) => {
 
 await store.connect();
 await users.connect();
+await replays.connect();
 setInterval(() => void runBackground("room-prune", store.prune()), 60_000);
 setInterval(() => void runBackground("security-report", users.flushSecurityIncidents()), 60_000);
 
@@ -1213,6 +1260,14 @@ async function handleMessage(socket: WebSocket, message: ClientMessage): Promise
       markPlayerOffline(room, player.id);
       scheduleOfflineAutoplay(room.code, player.id);
     }
+    await store.set(room);
+    broadcastRoom(room);
+    return;
+  }
+
+  if (message.type === "chat") {
+    ensureSocketPlayer(socket, message.playerId);
+    appendChatMessage(room, message.playerId, message.text);
     await store.set(room);
     broadcastRoom(room);
   }
@@ -1765,6 +1820,7 @@ async function submit(room: Room, playerId: string, action: AnyActionIntent, sou
   if (room.game.status === "ended") {
     advanceBankerAfterGame(room);
     await settleRoomStats(room);
+    await persistReplay(room);
   }
   if (room.duelMode && room.game?.status === "ended") {
     await store.set(room);
@@ -1945,6 +2001,65 @@ function broadcastRoom(room: Room): void {
     }
     if (room.game?.status === "ended") send(socket, "gameEnded", { winnerId: room.game.winnerId });
   }
+}
+
+function appendChatMessage(room: Room, playerId: string, rawText: string): void {
+  if (!room.game) throw new Error("游戏尚未开始");
+  const player = room.game.players.find((item) => item.id === playerId);
+  if (!player) throw new Error("席位不存在");
+  const text = rawText.trim().replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 300);
+  if (!text) throw new Error("聊天消息不能为空");
+  const message = { id: `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, timestamp: Date.now(), playerId, nickname: player.nickname, text };
+  room.game.chat ??= [];
+  room.game.chat.push(message);
+  room.game.chat = room.game.chat.slice(-200);
+  room.game.log.unshift(`${player.nickname}：${text}`);
+  room.game.eventLog ??= [];
+  const event: GameEventLogEntry = {
+    sequence: room.game.eventLog.length + 1,
+    timestamp: message.timestamp,
+    category: "聊天" as const,
+    playerId,
+    username: player.profile?.username,
+    nickname: player.profile?.nickname ?? player.nickname,
+    role: player.profile?.role,
+    operation: "发送聊天消息",
+    cards: [],
+    result: text,
+    remainingCards: [...player.hand].map((card) => typeof card === "string" ? card : card.cardId),
+    solutionCards: room.game.zones.solution.map((card) => typeof card === "string" ? card : card.cardId),
+    productGroups: room.game.zones.products.map((group) => group.cards.map((card) => typeof card === "string" ? card : card.cardId)),
+    waitMs: room.game.eventLog.length ? Math.max(0, message.timestamp - room.game.eventLog[room.game.eventLog.length - 1].timestamp) : 0,
+    currentPlayerId: room.game.players[room.game.currentPlayer]?.id,
+    direction: room.game.direction,
+    status: room.game.status,
+    drawPileCount: room.game.zones.drawPile.length,
+    discardCards: room.game.zones.discard.map((card) => typeof card === "string" ? card : card.cardId),
+  };
+  room.game.eventLog.push(event);
+  const snapshot = JSON.parse(JSON.stringify(room.game));
+  snapshot.eventLog = [];
+  event.snapshot = snapshot;
+}
+
+async function persistReplay(room: Room): Promise<void> {
+  const game = room.game;
+  if (!game?.eventLog?.length) return;
+  const frames = game.eventLog
+    .filter((event) => event.snapshot)
+    .map((event) => ({ sequence: event.sequence, timestamp: event.timestamp, waitMs: event.waitMs ?? 0, game: event.snapshot! }));
+  if (!frames.length) return;
+  await replays.save({
+    id: `replay_${game.id}`,
+    gameId: game.id,
+    roomCode: room.code,
+    createdAt: frames[0].timestamp,
+    endedAt: frames[frames.length - 1].timestamp,
+    mode: game.mode,
+    participants: game.players.map((player) => ({ accountId: player.accountId, playerId: player.id, nickname: player.nickname })),
+    initial: frames[0].game,
+    frames,
+  });
 }
 
 function maybeSendGameStarted(room: Room, socket: WebSocket, playerId: string): void {
