@@ -1,0 +1,102 @@
+.account-chip { gap:6px; }
+.account-chip .account-avatar {
+  display:grid;
+  place-items:center;
+  width:24px;
+  height:24px;
+  flex:none;
+  border-radius:50%;
+  background:var(--primary-theme-color);
+  color:var(--primary-theme-contrast);
+  font:700 14px/1 system-ui,sans-serif;
+}
+.card-rocket { position:absolute; left:0; top:0; --card-width:60px; --card-height:84px; }
+.card-rocket .card { margin:0; }
+:root[data-pack] {
+  --primary-theme-color:#b01c28 !important;
+  --primary-theme-contrast:white !important;
+  --ui-page:#f9e8d5;
+  --ui-surface:#fff8ee;
+  --ui-paper:#fffaf2;
+  --ui-soft:#ffebd4;
+  --ui-button:#ffe4c7;
+  --ui-hover:#ffd19e;
+  --ui-line:#e4b587;
+  --ui-ink:#501821;
+  --ui-muted:#81534a;
+  --ui-tint:#ffe4d7;
+  --ui-accent:#ac1d25;
+}
+[data-pack] .settings-row:has([data-ui-style]),
+[data-pack] .settings-row:has([data-theme-color]), #homeMusic[hidden] { display:none; }
+[data-pack] .player.active { box-shadow:inset 0 0 0 2px var(--primary-theme-color); }
+[data-pack] .timer, [data-pack] .lobby-actions-row>.btn.primary { background:#b01c28; color:#fff9de; border-color:#9b1321; }
+[data-pack] .lobby-actions-row>.btn.primary:hover { background:#911221; }
+[data-pack] .lobby-center-panel, [data-pack] .lobby-tools { background:#fff3ddf5; border-color:#f6cb83; }
+[data-pack] .lobby-title-text h1, [data-pack] .brand h1 { color:#9e1421; letter-spacing:0; }
+[data-pack] .lobby-corner { width:min(344px,94vw); max-width:none; }
+#festival-scene,.festival-canvas { position:fixed; inset:0; width:100%; height:100%; pointer-events:none; overflow:hidden; }
+body>.festival-canvas { z-index:10000; }
+[data-pack=midnight] #festival-scene { background:linear-gradient(#050923,#171847 56%,#633458 91%,#da6852); }
+.flip-clock { display:flex; align-items:center; gap:2px; margin-top:5px; font-size:11px; white-space:nowrap; }
+.flip-clock b { font:700 12px/21px monospace; text-align:center; min-width:2.1em; color:#fff1cf; border-radius:3px; background:linear-gradient(#8e1322 46%,#530b13 49%,#cf3740 52%,#a81c24); }
+@media (max-width:1000px) {
+  [data-pack] .topbar { display:flex; flex-wrap:wrap; justify-content:space-between; }
+  [data-pack] .brand>div { display:block; }
+  [data-pack] .topbar-status { position:relative; left:auto; transform:none; }
+  [data-pack] .topbar>.top-actions { flex-wrap:wrap; margin-left:auto; }
+}
+@media (max-width:380px) {
+  [data-pack] .mark { display:none; }
+  .flip-clock { font-size:10px; }
+}
+[data-pack=spring] { --spring-image:url('/spring-deck.webp'); }
+[data-pack=spring] :is(.card.hidden,.pile-card,.flight-back,.draw-fx-card:not(.to-hand)) { background-image:var(--spring-image); background-size:cover; }
+.hanging-lamp svg { pointer-events:none; }
+[data-pack=spring] #festival-scene { background:radial-gradient(ellipse at center,#ee5832,#ac111b 70%,#760516); }
+.spring-art { position:absolute; inset:14px; border:4px double #ffc564; }
+.ornament { position:absolute; width:min(29vw,420px); height:100%; top:0; color:#ffcb60; }
+.ornament.left { left:0; }
+.ornament.right { right:0; }
+.ornament.right :is(.crackers,.paper-knot) { left:auto; right:22%; }
+.ornament.right .paper-knot { right:60%; }
+.crackers,.paper-knot { position:absolute; left:22%; width:3px; height:18%; background:#ffbe4e; }
+.crackers { height:70%; }
+.crackers i { position:absolute; top:calc(10% + var(--i) * 5%); transform-origin:top; rotate:38deg; width:clamp(12px,2.4vh,30px); height:16%; background:linear-gradient(#ffda79 6%,transparent 6% 91%,#ffc755 91%),linear-gradient(90deg,#ae0711,#ff512d,#c50716); box-shadow:0 3px 6px #60071888; border-radius:4px; }
+.crackers i:nth-child(even) { rotate:-38deg; }
+.paper-knot { left:60%; }
+.paper-knot svg { position:absolute; top:97%; left:50%; transform:translateX(-50%); width:min(10vw,15vh); }
+.blessing { position:absolute; top:66%; left:50%; width:min(12vw,20vh); aspect-ratio:1; display:grid; place-items:center; background:#de221d; border:6px double; box-shadow:0 10px 24px #65000a66; transform:translate(-50%,-50%) rotate(45deg); }
+.blessing b { transform:rotate(-45deg); font:900 min(10vw,16vh)/1 Constania,Constantia,serif; color:#ffdc81; }
+.thawing .spring-art { display:none; }
+.thaw { position:absolute; left:28%; top:50%; transform:translate(-50%,-50%); width:min(39vw,59vh); aspect-ratio:1106/1422; border-radius:5%; overflow:hidden; background:url('/spring-portrait.webp') center/cover; box-shadow:0 0 0 3px #ffd17a,0 16px 70px #64000d; }
+.thaw.frozen { background-image:url('../../刘德华解冻中.jpg'); background-position:56% center; }
+.frozen .ice {
+  position:absolute;
+  inset:0;
+  background:repeating-conic-gradient(from 25deg at 40% 60%,#c2efff88 0 12deg,#6dc3f177 13deg 42deg,#edfaffbb 43deg 49deg),linear-gradient(120deg,#d9ffff66,#9bdcff88);
+  mask-image:linear-gradient(to bottom,transparent calc(var(--melt) * 115% - 15%),black calc(var(--melt) * 115%));
+  opacity:.64;
+}
+[data-pack=spring]:has(.thawing) .lobby-corner { left:73%; }
+#homeMusic { position:fixed; left:24px; bottom:24px; z-index:7; }
+@media (max-width:780px) {
+  .ornament { width:32vw; }
+  .blessing { top:12%; }
+  .paper-knot { top:68%; }
+  .crackers { top:17%; height:55%; }
+  [data-pack=spring]:has(.thawing) .lobby-corner { left:50%; top:65%; }
+  .thaw { left:50%; top:17%; width:min(32vw,21vh); }
+}
+@media (max-height:560px) {
+  [data-pack=spring]:has(.thawing) .lobby-corner { left:66%; top:50%; max-height:96vh; overflow:auto; max-width:65vw; }
+  .thaw { left:17%; top:45%; width:28vw; }
+}
+.hanging-lamp { position:absolute; z-index:8; width:0; height:0; pointer-events:none; }
+.hanging-lamp i { position:absolute; width:2px; height:9px; transform-origin:top; background:#df9624; }
+.silk-lamp { position:absolute; top:9px; left:-15px; width:32px; height:24px; border-radius:44%; border-block:2px solid #efa623; background:radial-gradient(#ff6944,#cb1216 65%,#8d0911); box-shadow:0 0 0 1px #ffbe52,0 3px 8px #74081466; cursor:grab; touch-action:none; pointer-events:auto; user-select:none; }
+.silk-lamp:active { cursor:grabbing; }
+.silk-lamp svg { position:absolute; width:14px; top:100%; left:9px; color:#ffdc81; }
+.festival-chat { position:relative; }
+.festival-chat summary { list-style:none; }
+.festival-chat div { position:absolute; bottom:calc(100% + 6px); display:grid; gap:4px; white-space:nowrap; }

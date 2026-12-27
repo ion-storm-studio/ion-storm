@@ -14,6 +14,8 @@
  * 不 import app.ts 的任何运行时值（import type 是擦除的，允许）。
  */
 import { audio } from "./audio.js";
+import { android, configureServer, endpoint } from './mobile.js';
+import { applyPack, gameMusic, pack, packs, selectPack, toggleMusic } from './festival.js';
 import { getBridge } from "./context.js";
 import { escapeAttr, escapeHtml } from "./dom.js";
 import {
@@ -57,7 +59,18 @@ function legalHighlightSwitchOn(): boolean {
  * 监听只在模块加载时注册一次，#app 被整体重建也不会失效。
  */
 function toggleLocalSetting(name: string): void {
-  if (name === "start-animation") {
+  if (name === 'server' && android) {
+    const input = document.querySelector<HTMLInputElement>('#serverOrigin')!;
+    try { configureServer(input.value); }
+    catch { input.setCustomValidity('请填写 HTTPS 服务器根地址'); input.reportValidity(); input.setCustomValidity(''); }
+    return;
+  }
+  if (name.startsWith('pack:')) {
+    selectPack(name.slice(5));
+    applyPack();
+  } else if (name === 'festival-music') {
+    toggleMusic(false);
+  } else if (name === "start-animation") {
     localStorage.setItem("ionStormStartAnimation", startScreenAnimationEnabled() ? "0" : "1");
     // 立刻作用到已经挂在 #app 之外的那层幕布上，不用等下一次重建。
     applyStartScreenAnimation();
@@ -83,6 +96,15 @@ function renderGeneralSettingsPane(): string {
   const legalHighlightOn = legalHighlightSwitchOn();
   return `
     <div class="settings-group">
+      ${android ? `<div class="settings-row"><div class="settings-row-text"><strong>联机服务器</strong><span>仅连接信任的服务器，切换地址后需要重新登录。</span></div><input type="url" id="serverOrigin" placeholder="https://" value="${escapeAttr(endpoint)}"><button class="btn" data-setting-toggle="server">保存</button></div>` : ''}
+      <div class="settings-row">
+        <strong>主题套装</strong>
+        <div class="style-picker" role="group" aria-label="主题套装">
+          ${Object.entries(packs).map(([id,label]) => `<button class="btn ${pack === id ? 'primary' : ''}" ${id !== 'normal' && !getBridge().currentUser()?.owned?.includes(id) ? 'disabled title="通过商城转盘获得"' : ''} data-setting-toggle="pack:${id}" aria-pressed="${pack === id}">${label}</button>`).join('')}
+        </div>
+      </div>
+      ${pack === 'spring' ? `<div class="settings-row"><strong>局内音乐《恭喜发财》</strong>
+        <button class="btn ${gameMusic ? 'primary' : ''}" data-setting-toggle="festival-music" aria-pressed="${gameMusic}">${gameMusic ? '已开启' : '已关闭'}</button></div>` : ''}
       <div class="settings-row">
         <strong>界面风格</strong>
         <div class="style-picker" role="group" aria-label="界面风格">
@@ -97,7 +119,7 @@ function renderGeneralSettingsPane(): string {
         <button class="btn ${audio.enabled ? "primary" : ""}" data-act="sound">${audio.enabled ? "已开启" : "已关闭"}</button>
       </div>
       <div class="settings-row">
-        <div class="settings-row-text"><strong>开始界面动画显示</strong><span>主界面背景的牌面缓慢滚动；关闭后牌面仍然随机铺满屏幕，但静止不动。</span></div>
+        <div class="settings-row-text"><strong>开始界面动画显示</strong><span>关闭后首页背景保持静止。</span></div>
         <button class="btn ${startAnimationOn ? "primary" : ""}" data-setting-toggle="start-animation">${startAnimationOn ? "已开启" : "已关闭"}</button>
       </div>
       <div class="settings-row">
@@ -134,7 +156,6 @@ function renderUsersPane(): string {
           <button class="btn" data-act="go-activation">激活码</button>
           <button class="btn" data-act="edit-permissions">权限</button>
           <button class="btn" data-act="edit-custom-presets">自定义模式</button>
-          <button class="btn" data-act="edit-tax-settings">税收管理</button>
           <button class="btn" data-act="bulk-grant-points">批量操作</button>
         </div>`
     : "";

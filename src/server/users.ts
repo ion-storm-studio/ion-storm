@@ -3,6 +3,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createClient, type RedisClientType } from "redis";
+import { awardPlayer, balance, trade, wallet, type Economy } from '../shared/economy.js';
+import type { Award } from '../shared/personal-score.js';
 import { buildLeaderboard, type LeaderboardResult } from "../shared/leaderboard.js";
 import { canDownloadWinMusic, canManageWinMusic, canPlayDownloadedWinMusic, canPlayWinMusic } from "../shared/music-access.js";
 import { assertSpreadsheetExportAccountName, assertSpreadsheetExportIdentity, assertSpreadsheetSafeAccountName, assertSpreadsheetSafeText, spreadsheetCsvCell } from "../shared/spreadsheet-safety.js";
@@ -45,7 +47,7 @@ const ROLE_COLORS: Record<UserRole, string> = {
   normal: "#000000",
 };
 
-export interface StoredUser {
+export interface StoredUser extends Economy {
   id: string;
   usernameEncrypted: string;
   usernameLookup: string;
@@ -294,6 +296,11 @@ export interface UserRequest {
 }
 
 export interface PublicUser {
+  au?: number;
+  rating?: number;
+  owned?: string[];
+  frame?: string;
+  back?: string;
   id: string;
   username: string;
   nickname: string;
@@ -576,7 +583,8 @@ export class UserStore {
         sessionVersion: 0,
         nickname: cleanNickname,
         inviteCodeUsed: invitation.code,
-        points: invitation.initialPoints,
+        points: 0,
+        auCents: invitation.initialPoints * 100,
         title: invitation.initialTitle,
         nicknameColor: invitation.initialNicknameColor,
         disabledPermanent: false,
@@ -662,6 +670,7 @@ export class UserStore {
       inviteCodeUsed: user.inviteCodeUsed,
       lastLoginAt: user.lastLoginAt,
       points: user.points ?? 0,
+      ...wallet(user),
       disabledUntil: user.disabledUntil,
       disabledPermanent: Boolean(user.disabledPermanent),
       disabled: isUserDisabled(user),
@@ -708,6 +717,8 @@ export class UserStore {
       subtitle: view.subtitle,
       hasAdvancedPerk: view.hasAdvancedPerk,
       points: view.points,
+      rating: view.rating,
+      frame: view.frame,
     };
   }
 
@@ -912,7 +923,8 @@ export class UserStore {
 
     if (patch.points !== undefined) {
       if (!actor.superAdmin) throw new Error("只有超级管理员可以设置积分");
-      target.points = cleanInteger(patch.points, "积分");
+      if (!Number.isSafeInteger(Math.round(patch.points * 100))) throw Error('Au 数量无效');
+      target.auCents = Math.round(patch.points * 100);
     }
 
     if (patch.taxRatePercent !== undefined) {
@@ -1040,58 +1052,27 @@ export class UserStore {
     if (changed) await this.save();
   }
 
-  async transferPoints(winnerAccountId: string | undefined, loserAccountIds: string[], amount: number): Promise<void> {
-    if (!winnerAccountId || amount <= 0) return;
-    const winner = this.users.find((item) => item.id === winnerAccountId);
-    if (!winner) return;
-    let changed = false;
-    for (const loserId of [...new Set(loserAccountIds)].filter((id) => id !== winnerAccountId)) {
-      const loser = this.users.find((item) => item.id === loserId);
-      if (!loser) continue;
-      loser.points = (loser.points ?? 0) - amount;
-      loser.updatedAt = Date.now();
-      winner.points = (winner.points ?? 0) + amount;
-      changed = true;
-    }
-    if (changed) {
-      winner.updatedAt = Date.now();
-      await this.save();
-    }
+  async shop(user: StoredUser, command: Record<string,unknown>) {
+    const result = trade(user, command, n => randomInt(n));
+    user.updatedAt = Date.now();
+    await this.save();
+    return result;
   }
 
-  async settleGame(gameId: string, accountIds: string[], winnerAccountId: string | undefined, amount: number, winnerTax = 0, loserCaps?: Record<string, number>): Promise<void> {
+  async settleGame(gameId: string, awards: Award[], winnerAccountId?: string): Promise<void> {
     if (!gameId || this.settledGameIds.includes(gameId)) return;
     const now = Date.now();
-    const uniqueIds = [...new Set(accountIds)];
-    const winner = winnerAccountId ? this.users.find((item) => item.id === winnerAccountId) : undefined;
-    for (const accountId of uniqueIds) {
-      const user = this.users.find((item) => item.id === accountId);
+    const credited = new Set<string>();
+    for (const a of awards) {
+      if (!a.accountId || credited.has(a.accountId)) continue;
+      const user = this.userById(a.accountId);
       if (!user) continue;
-      user.gamesPlayed += 1;
-      if (accountId === winnerAccountId) user.gamesWon += 1;
-      recordTodayStats(user, accountId === winnerAccountId, now);
+      credited.add(user.id);
+      const won = user.id === winnerAccountId;
+      awardPlayer(user, a, won, now);
+      recordTodayStats(user, won, now);
+      addTodayGamePointsDelta(user, a.points, now);
       user.updatedAt = now;
-    }
-    if (winner && amount > 0) {
-      for (const loserId of uniqueIds.filter((id) => id !== winnerAccountId)) {
-        const loser = this.users.find((item) => item.id === loserId);
-        if (!loser) continue;
-        const cap = loserCaps?.[loserId];
-        const paid = cap !== undefined ? Math.min(amount, Math.max(0, Math.floor(cap))) : amount;
-        if (paid <= 0) continue;
-        loser.points = (loser.points ?? 0) - paid;
-        addTodayGamePointsDelta(loser, -paid, now);
-        winner.points = (winner.points ?? 0) + paid;
-        addTodayGamePointsDelta(winner, paid, now);
-        loser.updatedAt = now;
-      }
-      winner.updatedAt = now;
-    }
-    const cleanWinnerTax = Math.max(0, Math.floor(Number(winnerTax ?? 0)));
-    if (winner && cleanWinnerTax > 0) {
-      winner.points = (winner.points ?? 0) - cleanWinnerTax;
-      addTodayGamePointsDelta(winner, -cleanWinnerTax, now);
-      winner.updatedAt = now;
     }
     this.settledGameIds.push(gameId);
     this.settledGameIds = this.settledGameIds.slice(-10_000);
@@ -1112,7 +1093,7 @@ export class UserStore {
     const now = Date.now();
     for (const grant of grants) {
       const user = this.mustUser(grant.userId);
-      user.points = (user.points ?? 0) + grant.points;
+      user.auCents = balance(user) + grant.points * 100;
       user.updatedAt = now;
     }
     await this.save();
@@ -1323,8 +1304,8 @@ export class UserStore {
     const now = Date.now();
     if (activation.expiresAt && Date.parse(activation.expiresAt) <= now) throw new Error("激活码已失效");
     enforceActivationQuota(activation, actor.id, now);
-    if (activation.kind !== "point-distribution" && activation.requireNonNegativeBalance && (actor.points ?? 0) + activation.points < 0) {
-      throw new Error("兑换后积分不能为负数");
+    if (activation.kind !== "point-distribution" && activation.requireNonNegativeBalance && balance(actor) / 100 + activation.points < 0) {
+      throw new Error("兑换后 Au 不能为负数");
     }
     return {
       titleMode: activation.titleMode ?? "default",
@@ -1364,8 +1345,8 @@ export class UserStore {
       ? await this.grantReservedRoomCode(actor, activation.reservedRoomCodeMode, reservedRoomCode, false)
       : undefined;
     const redeemedPoints = activation.kind === "point-distribution" ? pointDistributionReward(activation) : activation.points;
-    const nextPoints = (actor.points ?? 0) + redeemedPoints;
-    if (activation.requireNonNegativeBalance && nextPoints < 0) throw new Error("兑换后积分不能为负数");
+    const nextPoints = balance(actor) / 100 + redeemedPoints;
+    if (activation.requireNonNegativeBalance && nextPoints < 0) throw new Error("兑换后 Au 不能为负数");
     const titleMode = activation.titleMode ?? "default";
     const nextTitle =
       titleMode === "fixed"
@@ -1380,7 +1361,7 @@ export class UserStore {
         : nicknameColorMode === "user-custom"
           ? validateHexColor(customNicknameColor ?? "")
           : undefined;
-    actor.points = nextPoints;
+    actor.auCents = Math.round(nextPoints * 100);
     if (titleMode !== "default") actor.title = nextTitle;
     if (nicknameColorMode !== "default") actor.nicknameColor = nextNicknameColor;
     if (activation.kind !== "point-distribution") {

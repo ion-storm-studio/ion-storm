@@ -31,6 +31,7 @@
  *      这一组就没有飞入（会直接并进已有那堆里，见文件末尾说明）。
  */
 
+import { festivalBlast } from './festival-fx.js';
 import { productItems, productKeys, seedProductSpawns, type ProductSpawnHint } from "./products-physics.js";
 
 /* ─────────────── 时序与常量 ─────────────── */
@@ -370,7 +371,7 @@ async function magnet(run: RunContext, a: Ghost, b: Ghost, mid: FxPoint): Promis
  *   气体 → 青白冷光；沉淀 → 耀眼暖金。几何尺寸由 JS 给（唯一来源，见 GLOW_SIZE）。
  */
 async function burst(run: RunContext, center: FxPoint, kind: ReactionFxKind): Promise<void> {
-  if (!document.body) {
+  if (!document.body || festivalBlast(center.x, center.y)) {
     await animate(GLOW_MS, () => {}, run);
     return;
   }

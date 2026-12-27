@@ -1,4 +1,9 @@
+import { apiFetch } from './mobile.js';
+import { avatar, openCommunity } from './community.js';
 import "./styles.css";
+import "./festival.css";
+import './community.css';
+import { applyPack, selectPack, pack, quickChat, subtitle as packSubtitle, syncPack } from './festival.js';
 import { openReplay } from "./replay.js";
 import { rankLegalActions } from "../shared/action-ranking.js";
 import { CARDS, COLOR_IONS, FORMULA_HTML, LABELS, compareHandCards, isIon, totalCards } from "../shared/cards.js";
@@ -223,7 +228,7 @@ async function loadEnabledCustomPresets(force = false): Promise<void> {
   if (!currentUser || (enabledCustomPresetsLoading && !force)) return;
   enabledCustomPresetsLoading = true;
   try {
-    const response = await fetch("/api/custom-presets/enabled", { headers: authHeaders(false) });
+    const response = await apiFetch("/api/custom-presets/enabled", { headers: authHeaders(false) });
     if (response.ok) {
       const data = (await response.json()) as { presets?: CustomPresetMeta[] };
       enabledCustomPresets = Array.isArray(data.presets) ? data.presets : [];
@@ -246,7 +251,7 @@ async function loadEnabledCustomPresets(force = false): Promise<void> {
 async function loadEnabledCustomPresetRules(id: string): Promise<ResolvedCustomRules> {
   const cached = enabledCustomPresetRules.get(id);
   if (cached) return cached;
-  const response = await fetch(`/api/custom-presets/enabled/${encodeURIComponent(id)}`, { headers: authHeaders(false) });
+  const response = await apiFetch(`/api/custom-presets/enabled/${encodeURIComponent(id)}`, { headers: authHeaders(false) });
   const data = await response.json().catch(() => ({})) as {
     error?: string;
     rules?: ResolvedCustomRules;
@@ -390,7 +395,7 @@ async function loadRoomCustomRules(code: string, expectedHash?: string | null): 
   const existing = customRulesLoadRequests.get(requestKey);
   if (existing) return existing;
   const request = (async () => {
-    const res = await fetch(`/api/rooms/${encodeURIComponent(code)}/rules`, { headers: authHeaders() });
+    const res = await apiFetch(`/api/rooms/${encodeURIComponent(code)}/rules`, { headers: authHeaders() });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.error ?? "加载房间规则失败");
     const rules = data?.rules as ResolvedCustomRules | undefined;
@@ -840,7 +845,7 @@ installBridge({
     return count;
   },
 });
-document.documentElement.dataset.style = localStorage.getItem("ionStormStyle") ?? "cool";
+applyPack();
 applyThemeColor(themeColor, false);
 render();
 void refreshAuth();
@@ -1021,7 +1026,7 @@ function renderProfileModal(): string {
         <div class="profile-head">
           <strong class="profile-nickname nickname-text" style="--nickname-color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong>
           <span class="username-text">@${escapeHtml(user.username)}</span>
-          <span class="profile-meta">${escapeHtml(user.subtitle ?? roleLabel(user.role))} · ${user.points} 积分 · 胜局 ${user.gamesWon}/${user.gamesPlayed}</span>
+          <span class="profile-meta">${escapeHtml(user.subtitle ?? roleLabel(user.role))} · ${user.points.toFixed(2)} 积分 · Au ${(user.au ?? 0).toFixed(2)} mol · 水平分 ${(user.rating??1000).toFixed(2)} · 胜局 ${user.gamesWon}/${user.gamesPlayed}</span>
         </div>
         <div class="profile-entries">
           <button class="btn profile-entry" data-act="edit-profile">
@@ -1030,7 +1035,7 @@ function renderProfileModal(): string {
           </button>
           <button class="btn profile-entry" data-act="redeem-activation">
             <span class="profile-entry-name">兑换码 / 激活码</span>
-            <span class="profile-entry-note">兑换积分、身份与专属功能</span>
+            <span class="profile-entry-note">兑换Au、身份与专属功能</span>
           </button>
           ${reservedVisible ? `<button class="btn profile-entry" data-act="open-reserved-room-codes" data-user-id="${escapeAttr(user.id)}"${reservedUnlocked ? "" : " disabled"}>
             <span class="profile-entry-name">专属房间号</span>
@@ -1041,7 +1046,7 @@ function renderProfileModal(): string {
             <span class="profile-entry-note">${escapeHtml(winMusicNote)}</span>
           </button>` : ""}
         </div>
-        <p class="muted profile-footnote">这里是账号自己的功能；用户列表、禁用/启用、权限与积分调整在「设置 → 用户管理」，工单在「设置 → 工单管理」。</p>
+        <p class="muted profile-footnote">这里是账号自己的功能；用户列表、禁用/启用、权限与Au调整在「设置 → 用户管理」，工单在「设置 → 工单管理」。</p>
       </section>
     </div>
   `;
@@ -1055,6 +1060,11 @@ function renderProfileModal(): string {
 // 既没有闪现，也不再有「飞行期间界面被冻 300ms」和「渲染被吞掉」这一类副作用。
 
 function render(): void {
+  document.documentElement.dataset.deck = currentUser?.back ?? '';
+  if ((currentUser || !authToken) && pack !== 'normal' && !currentUser?.owned?.includes(pack)) {
+    selectPack('normal');
+    applyPack();
+  }
   // 这里原来有 /invite 与 /activation 两个短路分支（整块接管 #app，走 renderPageShell 页面骨架）。
   // 两者都已改成弹窗（renderInviteModal / renderActivationModal），由 renderModal() 统一输出，
   // 所以分支删掉：留着的话弹窗永远轮不到渲染，而且页面骨架那条路径拿不到入场动画的门控。
@@ -1071,7 +1081,7 @@ function render(): void {
   // （见 renderTopbarStatus / .status-menu-popover），顶栏永远只有一行。
   // renderTimer 依旧按 #timer 取元素，元素从 div 换成 span、又套进了触发按钮里，取元素的方式没变。
   const startScreen = !room && !game;
-  if (!startScreen) resetStartScreenBackground();
+  if (!startScreen || pack !== 'normal') resetStartScreenBackground();
   // 五层浮层先各自渲染成字符串：既要塞进下面的模板，也要用来算末尾那个入场动画门控的「浮层身份签名」。
   // 所有弹窗都回到 shell 的浮层层级；对局选择和开局换牌使用原始全屏布局。
   const modalLayer = previewZones() && modal?.kind === "actions" && modal.drawPrompt ? "" : renderModal();
@@ -1087,7 +1097,7 @@ function render(): void {
              <div class="lobby-center-panel">
                <div class="lobby-title">
                  <button class="mark" type="button" data-act="open-lucky" aria-label="查看今日幸运值">Ion</button>
-                 <div class="lobby-title-text"><h1>离子风暴</h1><span>130 张化学反应牌 · 本地与联机</span></div>
+                 <div class="lobby-title-text"><h1>离子风暴</h1>${packSubtitle()}</div>
                </div>
                <div class="lobby-actions-row">
                  <button class="btn" data-act="open-local">本地游戏</button>
@@ -1106,7 +1116,7 @@ function render(): void {
       : `<header class="topbar">
         <div class="brand">
           <button class="mark" type="button" data-act="open-lucky" aria-label="查看今日幸运值">Ion</button>
-          <div><h1>离子风暴</h1><span>130 张化学反应牌 · 本地与联机</span></div>
+          <div><h1>离子风暴</h1>${packSubtitle()}</div>
         </div>
         ${renderTopbarStatus()}
         <div class="top-actions">
@@ -1149,7 +1159,11 @@ function render(): void {
   app.dataset.lastRenderedDepth = String(modalDepth);
   // 浮层记录跟上当前层级：多一层压一条（返回键就能一层层关），少一层退一条。
   syncOverlayHistory();
-  if (startScreen) ensureStartScreenBackground();
+  if (startScreen && pack === 'normal') ensureStartScreenBackground();
+  if (startScreen && pack === 'spring') {
+    app.querySelector('.start-screen')?.insertAdjacentHTML('beforeend', '<button class="btn" id="homeMusic" hidden></button>');
+  }
+  syncPack(startScreen, game?.id, game?.chat);
   scheduleLocalOpeningExchange();
   bind();
   renderTimer();
@@ -1441,11 +1455,14 @@ function renderAccountControls(options: { leaderboard?: boolean; menuOnly?: bool
     <div class="account-menu">
       <button class="btn account-chip" data-act="toggle-account-menu" aria-expanded="${accountMenuOpen}">
         <span class="nickname-text" style="--nickname-color:${escapeAttr(currentUser.nicknameColor)}">${escapeHtml(currentUser.nickname)}</span>
+        ${avatar(currentUser.nickname,currentUser.frame)}
       </button>
-      ${accountMenuOpen && !hideExit
+      ${accountMenuOpen
       ? `<div class="account-menu-popover">
+              <button class="btn" data-act="community-home">个人主页</button>
+              <button class="btn" data-act="community-shop">商城</button>
               <button class="btn" data-act="open-profile">个人中心</button>
-              <button class="btn danger" data-act="request-logout">退出登录</button>
+              ${hideExit ? '' : '<button class="btn danger" data-act="request-logout">退出登录</button>'}
             </div>`
       : ""
     }
@@ -1477,6 +1494,9 @@ function selfSeatOf(seats: SeatView[]): SeatView | undefined {
  * 过滤掉自己之后不能重新编号，否则高亮会错位。
  */
 function renderSeatCard(seat: SeatView, index: number, options: { self?: boolean } = {}): string {
+  const account = seat.bot ? undefined : seat.accountId ?? seat.profile?.accountId;
+  const icon = avatar(seat.nickname,account === currentUser?.id && currentUser ? currentUser.frame : seat.profile?.frame);
+  const face = account ? `<button class="seat-face" data-act="community-home" data-account="${escapeAttr(account)}" aria-label="查看 ${escapeAttr(seat.nickname)} 的个人主页">${icon}</button>` : icon;
   const terminal = game?.status === "ended";
   const viewedSeat = terminal ? visibleSeat() : undefined;
   const active = terminal ? viewedSeat?.id === seat.id : Boolean(game && index === game.currentPlayer);
@@ -1517,11 +1537,11 @@ function renderSeatCard(seat: SeatView, index: number, options: { self?: boolean
   if (options.self) {
     const selfTools = `${canCancelAutoplay ? `<button class="player-kick" data-act="cancel-autoplay">取消托管</button>` : ""}${canLeave ? `<button class="player-kick" data-act="leave-room" aria-label="退出房间">退出</button>` : ""}`;
     return `<div class="player self-player compact ${active ? "active" : ""} ${terminal ? "selectable" : ""} ${isSeatAnimating(seat.id) ? "drawing" : ""}" data-seat="${escapeAttr(seat.id)}" ${terminal ? `data-seat-id="${escapeAttr(seat.id)}"` : ""}>
-                    ${renderPlayerName(seat)}<span class="self-meta">${handInfo}${points}</span>${selfTools ? `<span class="player-tools">${selfTools}</span>` : ""}
+                    ${face}${renderPlayerName(seat)}<span class="self-meta">${handInfo}${points}</span>${selfTools ? `<span class="player-tools">${selfTools}</span>` : ""}
                   </div>`;
   }
   return `<div class="player ${active ? "active" : ""} ${terminal ? "selectable" : ""} ${isSeatAnimating(seat.id) ? "drawing" : ""}" data-seat="${escapeAttr(seat.id)}" ${terminal ? `data-seat-id="${escapeAttr(seat.id)}"` : ""}>
-                    <div class="player-main">${renderPlayerName(seat)}${roleBadges ? `<span class="${roleBadgeClass}">${roleBadges}</span>` : ""}${subtitle ? `<br><small class="user-title">${escapeHtml(subtitle)}</small>` : ""}<br><small>${handInfo} · ${status}${ready}${points}${seat.forcedAutoplay ? " · 托管" : ""}</small></div>
+                    <div class="player-main">${face}${renderPlayerName(seat)}${roleBadges ? `<span class="${roleBadgeClass}">${roleBadges}</span>` : ""}${subtitle ? `<br><small class="user-title">${escapeHtml(subtitle)}</small>` : ""}<br><small>${handInfo} · ${status}${ready}${points}${seat.forcedAutoplay ? " · 托管" : ""}</small></div>
                     <div class="player-tools">${canCancelAutoplay ? `<button class="player-kick" data-act="cancel-autoplay">取消托管</button>` : ""}${canKick ? `<button class="player-kick" data-act="kick-room-player" data-player-id="${escapeAttr(seat.id)}" aria-label="移出 ${escapeAttr(seat.nickname)}">移出</button>` : ""}${canLeave ? `<button class="player-kick" data-act="leave-room" aria-label="退出房间">退出</button>` : ""}</div>
                   </div>`;
 }
@@ -1690,7 +1710,7 @@ function renderGameStatus(): string {
     if ((room.baseBet ?? 5) !== 5) rows.push(statusChip("底注", { value: room.baseBet ?? 5 }));
     if (room.turnTimeLimitSec && room.turnTimeLimitSec !== DEFAULT_TURN_TIME_LIMIT_SEC) rows.push(statusChip("出牌时限", { value: `${room.turnTimeLimitSec} 秒` }));
     if (room.openingExchangeSec && room.openingExchangeSec !== DEFAULT_OPENING_EXCHANGE_SEC) rows.push(statusChip("换牌时限", { value: `${room.openingExchangeSec} 秒` }));
-    if (game?.scoring) rows.push(statusChip("累计积分", { value: game.scoring.total ?? game.scoring.stake }));
+    if (game?.scoring) rows.push(statusChip("回合", {value:game.scoring.turns ?? 1}));
   } else if (game) {
     rows.push(statusChip("状态", { value: "进行中", primary: true }));
   }
@@ -1816,7 +1836,7 @@ function renderBoard(): string {
       </div>
     </section>
     ${game?.chat?.length ? `<div class="chat-popups">${game.chat.slice(-4).map((message) => `<div class="chat-popup"><strong>${escapeHtml(message.nickname)}</strong><span>${escapeHtml(message.text)}</span></div>`).join("")}</div>` : ""}
-    ${mode === "online" && game?.status !== "ended" ? `<form class="chat-compose" id="chatCompose"><input id="chatInput" maxlength="300" placeholder="输入消息…" autocomplete="off" /><button class="btn primary" type="submit">发送</button></form>` : ""}
+    ${mode === "online" && game?.status !== "ended" ? `<form class="chat-compose" id="chatCompose">${quickChat()}<input id="chatInput" maxlength="300" placeholder="输入消息…" autocomplete="off" /><button class="btn primary" type="submit">发送</button></form>` : ""}
   `;
 }
 
@@ -2145,9 +2165,9 @@ function renderModal(): string {
         <section class="modal panel credits-dialog" role="dialog" aria-modal="true" aria-labelledby="creditsTitle">
           <div class="modal-head"><h2 id="creditsTitle">项目信息</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
           <div class="credits-list">
-            <div class="credits-row"><strong>项目版本</strong><span>离子风暴开源版 v1.1</span></div>
+            <div class="credits-row"><strong>项目版本</strong><span>离子风暴开源版 v1.1.1</span></div>
             <div class="credits-row"><strong>技术栈</strong><span>TypeScript、Vite、Node.js、Cloudflare Workers</span></div>
-            <strong class="credits-signature">最后更新日期（UTC+8）：2026-12-24 · v1.1</strong>
+            <strong class="credits-signature">最后更新日期（UTC+8）：2026-12-27 · v1.1.1</strong>
           </div>
         </section>
       </div>
@@ -2284,7 +2304,7 @@ function renderModal(): string {
 /**
  * 「用户管理」页签的内容，也就是管理员后台。原 renderUserPage() 的整块模板原样搬过来，
  * 只去掉 renderPageShell 那一层页面骨架，改为返回可直接塞进页签容器的 HTML。
- * 这里只保留管理别人的工具：用户列表、禁用/启用、身份与权限、积分调整、批量操作。
+ * 这里只保留管理别人的工具：用户列表、禁用/启用、身份与权限、Au调整、批量操作。
  * 「编辑个人资料」「专属房间号」「胜利音效」「兑换码」都已移到个人中心（renderProfileModal），
  * 「工单/申请」在「工单管理」页签里（renderTicketsPane），所以这个工具条里都不再出现。
  */
@@ -2455,7 +2475,6 @@ function renderOpeningExchangeModal(): string {
   }
   const key = `${game.id}:${seat.id}`;
   const exchangeDone = game.openingExchange.completedPlayerIds.includes(seat.id);
-  const doubleDone = (game.openingExchange.doubleCompletedPlayerIds ?? []).includes(seat.id);
   const aiAction = currentAdvancedAiAction(seat.id);
   const aiSuggestedDiscardIndices = openingAiSuggestedDiscardIndices(seat, aiAction);
   if (openingSelectionKey !== key) {
@@ -2489,12 +2508,6 @@ function renderOpeningExchangeModal(): string {
     }
         <div class="top-actions">
           ${aiAction ? `<button class="btn ai ai-opening-suggestion" data-act="apply-ai-suggestion">${escapeHtml(`AI 建议：${describeActionText(aiAction)}`)}</button>` : ""}
-          ${game.scoring?.baseBet && !doubleDone
-      ? `<button class="btn" data-act="opening-no-double">不加倍</button><button class="btn warn" data-act="opening-double">加倍</button>`
-      : doubleDone
-        ? `<span class="muted">加倍选择已提交</span>`
-        : ""
-    }
           ${!exchangeDisabled && !exchangeDone && (seat.openingExchangeMin ?? 0) === 0 ? `<button class="btn" data-act="opening-skip">不换牌</button>` : ""}
           ${!exchangeDisabled && !exchangeDone ? `<button class="btn primary" data-act="opening-submit">确认换牌 (${openingExchangeSelection.size})</button>` : ""}
         </div>
@@ -2531,20 +2544,12 @@ function renderWinModal(): string {
 }
 
 function renderWinScoringLines(state: ClientGame): string {
-  if (!state.scoring || state.mode !== "online") return state.scoring ? `<p class="muted">本局待结算积分：${state.scoring.total ?? state.scoring.stake}</p>` : "";
-  if (state.scoring.settlesPoints === false || !onlineGameSettlesPoints(state as GameState)) return `<p class="muted">本场不结算积分</p>`;
-  const gross = state.scoring.winnerGrossPoints ?? state.scoring.total ?? state.scoring.stake;
-  const tax = state.scoring.winnerTax ?? 0;
-  return `
-        <p class="muted">本局待结算积分：${gross}</p>
-        ${tax > 0 ? `<p class="muted">对胜利者的税收：${tax}</p><p class="muted">胜利者税后获得：${Math.max(0, gross - tax)}</p>` : ""}`;
-}
-
-function onlineGameSettlesPoints(state: GameState): boolean {
-  if (!state.scoring || state.scoring.baseBet <= 0) return false;
-  const winner = state.players.find((player) => player.id === state.winnerId);
-  if (!winner || winner.bot || !winner.accountId) return false;
-  return state.players.some((player) => !player.bot && player.accountId && player.id !== winner.id);
+  if (state.mode !== 'online') return '';
+  const results = state.scoring?.awards;
+  if (!results) return '<p>等待服务器结算</p>';
+  return `<div class="award-report"><strong>个人结算 · 共 ${state.scoring?.turns ?? 1} 回合</strong>
+    ${results.map(a=>`<details><summary>${escapeHtml(state.players.find(p=>p.id===a.id)?.nickname ?? '')} · +${a.points.toFixed(2)} 积分 / Au (mol) · 水平 ${a.delta>=0?'+':''}${a.delta.toFixed(2)}</summary>
+    反应分 ${a.stats.reactions} · 功能分 ${a.stats.functions} · 炸 ${a.stats.bombs} 次 · 水平修正 ${a.factor.toFixed(3)} · 水平分 ${(a.rating+a.delta).toFixed(2)}</details>`).join('')}</div>`;
 }
 
 /**
@@ -2552,7 +2557,7 @@ function onlineGameSettlesPoints(state: GameState): boolean {
  *
  *   --hand-card-w / --hand-card-h  手牌尺寸（styles.css 里 .hand-area .card 直接吃）
  *
- *   手机（window.innerWidth < 768）：76×106
+ *   手机（window.innerWidth < 768）：62×87
  *   电脑（window.innerWidth ≥ 768）：72×100
  *
  * 溶液区的牌**不在这里**了：它的大小按牌数算（N > 10 时等比缩小），
@@ -2567,9 +2572,8 @@ function onlineGameSettlesPoints(state: GameState): boolean {
 function updateCardSizes(): void {
   const root = document.documentElement;
   if (window.innerWidth < 768) {
-    // 手机：手指需要更大的触控面积，手牌比电脑大。
-    root.style.setProperty("--hand-card-w", "76px");
-    root.style.setProperty("--hand-card-h", "106px");
+    root.style.setProperty("--hand-card-w", "62px");
+    root.style.setProperty("--hand-card-h", "87px");
     return;
   }
   // 电脑：屏幕大、鼠标精细，手牌小一点不挡战场。
@@ -2616,22 +2620,31 @@ function bind(): void {
     button.disabled = true;
     try { await submit(action); } finally { button.disabled = false; }
   });
-  document.querySelector<HTMLFormElement>("#chatCompose")?.addEventListener("submit", async (event) => {
+  document.querySelectorAll<HTMLButtonElement>('[data-greeting]').forEach(button => {
+    button.onclick = () => {
+      button.closest('details')!.open = false;
+      void chatSubmit(button.textContent ?? '');
+    };
+  });
+  document.querySelector<HTMLFormElement>("#chatCompose")?.addEventListener("submit", (event) => {
     event.preventDefault();
+    void chatSubmit();
+  });
+  async function chatSubmit(greeting?: string) {
     const input = document.querySelector<HTMLInputElement>("#chatInput");
-    const text = input?.value.trim() ?? "";
+    const text = greeting ?? input?.value.trim() ?? "";
     if (!text || !room || !selfId) return;
     input!.disabled = true;
     try {
       await sendOnlineMessage({ type: "chat", code: room.code, playerId: selfId, text }, `/api/rooms/${room.code}/chat`, { playerId: selfId, text });
-      input!.value = "";
+      if (!greeting) input!.value = "";
     } catch (error) {
       toast(error instanceof Error ? error.message : "发送消息失败");
     } finally {
       input!.disabled = false;
-      input!.focus();
+      if (!greeting) input!.focus();
     }
-  });
+  }
   document.querySelectorAll<HTMLButtonElement>("[data-ui-style]").forEach((button) => {
     button.onclick = () => {
       const style = button.dataset.uiStyle!;
@@ -2657,7 +2670,7 @@ function bind(): void {
     });
   });
   document.querySelectorAll<HTMLElement>("[data-act]").forEach((el) => {
-    el.addEventListener("click", () => void handleAct(el.dataset.act!, el));
+    el.addEventListener('click', e=>{ if (el.dataset.act === 'community-home') e.stopPropagation(); void handleAct(el.dataset.act!,el); });
   });
   // 「管理 ▾」下拉：点菜单里的任意一项都收起菜单。项目自己的处理已经同步跑过（多数会自己 render 一次），
   // 这里补一次渲染，保证「复制链接」「导出日志」这种不重渲染的操作也能把菜单收掉。
@@ -2782,6 +2795,14 @@ function bind(): void {
         render();
       }
       void submit(action);
+    });
+  });
+  document.querySelectorAll<HTMLElement>('.player:not([data-seat-id]) .player-main').forEach(panel => {
+    const face = panel.querySelector<HTMLButtonElement>('.seat-face');
+    if (!face) return;
+    panel.style.cursor = 'pointer';
+    panel.addEventListener('click', event => {
+      if (!(event.target as Element).closest('button')) face.click();
     });
   });
   document.querySelectorAll<HTMLElement>("[data-seat-id]").forEach((el) => {
@@ -3339,6 +3360,14 @@ function bind(): void {
 }
 
 async function handleAct(action: string, el?: HTMLElement): Promise<void> {
+  if (action === 'community-shop' || action === 'community-home') {
+    accountMenuOpen = false;
+    const id = action === 'community-shop' ? '' : el?.dataset.account || currentUser?.id;
+    if (id === undefined) return;
+    render();
+    openCommunity(id,currentUser,user=>{ currentUser = user; render(); });
+    return;
+  }
   if (action === "open-replay") {
     openReplay(currentUser?.id);
     return;
@@ -4234,7 +4263,7 @@ async function submitModal(): Promise<void> {
       return;
     }
     const setupVersion = ++roomJoinVersion;
-    const res = await fetch("/api/rooms", {
+    const res = await apiFetch("/api/rooms", {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({
@@ -4283,7 +4312,7 @@ async function submitModal(): Promise<void> {
 
 async function joinRoom(code: string, botsToAdd = 0): Promise<void> {
   const joinVersion = ++roomJoinVersion;
-  const res = await fetch(`/api/rooms/${code}/join`, {
+  const res = await apiFetch(`/api/rooms/${code}/join`, {
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify({ playerId: selfId || undefined }),
@@ -4484,6 +4513,7 @@ function applyServerPayload(data: ServerPayload, options: { sound?: boolean } = 
     if (mode === "online" && room) ensureCustomRulesLoaded(room.code, game);
     if (newGame) prefetchGameWinMusic(game);
     if (game.status === "ended") {
+      if (currentUser && game.scoring?.awards) void refreshAuth();
       const waitingForRematch = Boolean(room?.players.find((player) => player.id === selfId)?.readyToStart);
       if (waitingForRematch && room) startReconcilePolling(room.code);
       else stopOnlineTimers();
@@ -4511,7 +4541,7 @@ function roomRenderSignature(value: RoomSummary): string {
 }
 
 function gameRenderSignature(value: ClientGame): string {
-  return JSON.stringify(value, (key, item) => (key === "lastSeenAt" ? undefined : item));
+  return JSON.stringify({...value,eventLog:value.eventLog?.length}, (key, item) => (key === "lastSeenAt" ? undefined : item));
 }
 
 function leaveRemovedRoom(message?: string): void {
@@ -4640,18 +4670,18 @@ async function submitBulkGrantPoints(): Promise<void> {
     const payload: Record<string, unknown> = { targetUserIds, distributionMode };
     if (distributionMode === "equal") {
       const perUserPoints = Number(inputValue("bulkGrantPerUserPoints"));
-      if (!Number.isInteger(perUserPoints)) throw new Error("每个人得到的积分数必须是整数");
+      if (!Number.isInteger(perUserPoints)) throw new Error("每个人得到的Au数必须是整数");
       payload.perUserPoints = perUserPoints;
     } else {
       const totalPoints = Number(inputValue("bulkGrantTotalPoints"));
-      if (!Number.isInteger(totalPoints) || totalPoints < targetUserIds.length) throw new Error("发放总积分数必须是整数，且不能小于已选人数");
+      if (!Number.isInteger(totalPoints) || totalPoints < targetUserIds.length) throw new Error("发放总Au数必须是整数，且不能小于已选人数");
       payload.totalPoints = totalPoints;
     }
     await httpPost("/api/users/points/bulk", payload);
     dialog = null;
-    toast("积分已发放");
+    toast("Au已发放");
     await loadUsersPage();
-    // 弹窗版激活码管理里也能发积分（工具条上的「一键发放积分」），发完顺手把它的列表刷新一下。
+    // 弹窗版激活码管理里也能发Au（工具条上的「一键发放Au」），发完顺手把它的列表刷新一下。
     // 判据从「地址是不是 /activation」换成「当前开着的是不是激活码弹窗」——/activation 路由已经没了。
     if (modal?.kind === "activation") await loadActivationCodes();
   } catch (error) {
@@ -6658,7 +6688,7 @@ async function saveUserFromDialog(userId: string): Promise<void> {
   if (password) patch.password = password;
   if (title !== undefined && title.trim() !== (original.title ?? "")) patch.title = title.trim() || null;
   if (nicknameColor !== undefined && nicknameColor.trim() !== original.nicknameColor) patch.nicknameColor = nicknameColor.trim() || null;
-  if (points !== undefined && Number(points) !== original.points) patch.points = Number(points);
+  if (points !== undefined && Number(points) !== original.au) patch.points = Number(points);
   const taxRateMode = selectValue("editTaxRateMode");
   if (taxRateMode === "default" && original.taxRatePercent !== undefined) patch.taxRatePercent = null;
   if (taxRateMode === "custom") {
@@ -6832,7 +6862,7 @@ async function deleteUserFromDialog(userId: string): Promise<void> {
 async function downloadUsersCsv(): Promise<void> {
   if (!authToken) return;
   try {
-    const response = await fetch("/api/users.csv", { headers: authHeaders(false) });
+    const response = await apiFetch("/api/users.csv", { headers: authHeaders(false) });
     if (!response.ok) {
       const error = (await response.json().catch(() => ({}))) as { error?: string };
       throw new Error(error.error ?? "导出失败");
@@ -6852,7 +6882,7 @@ async function downloadUsersCsv(): Promise<void> {
 async function downloadSecurityLog(logId: string): Promise<void> {
   if (!logId || !currentUser?.superAdmin) return;
   try {
-    const response = await fetch(`/api/security-logs/${encodeURIComponent(logId)}`, {
+    const response = await apiFetch(`/api/security-logs/${encodeURIComponent(logId)}`, {
       headers: authHeaders(false),
     });
     if (!response.ok) throw new Error("安全日志下载失败");
@@ -6928,7 +6958,6 @@ async function saveInviteFromDialog(existingCode?: string): Promise<void> {
       advancedExpiresAt: advancedGrant.expiresAt,
       advancedAiDurationMs: advancedAiGrant.durationMs,
       advancedAiExpiresAt: advancedAiGrant.expiresAt,
-      taxRatePercent: invitationTaxInput(),
     };
     await httpPost("/api/invitations", invitation);
     dialog = null;
@@ -6976,7 +7005,6 @@ async function saveActivationFromDialog(existingCode?: string): Promise<void> {
       advancedExpiresAt: advancedGrant.expiresAt,
       advancedAiDurationMs: advancedAiGrant.durationMs,
       advancedAiExpiresAt: advancedAiGrant.expiresAt,
-      taxRatePercent: activationTaxInput(),
       permissionDurationMs: permissionsMode === "custom" ? null : false,
       permissions: permissionsMode === "custom" ? permissionInput("activation", { partial: true }) : null,
       customModeLimitDurationMs:
@@ -7015,7 +7043,7 @@ async function savePointDistributionFromDialog(existingCode?: string): Promise<v
     if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > maximumUses) {
       throw new Error(`领取人数必须是 1-${maximumUses} 的整数`);
     }
-    if (!Number.isInteger(totalPoints) || totalPoints < maxUses) throw new Error("发放积分必须为整数，且总额不得小于领取人数");
+    if (!Number.isInteger(totalPoints) || totalPoints < maxUses) throw new Error("发放Au必须为整数，且总额不得小于领取人数");
     const expiresAtInput = inputValue("pointDistributionExpiresAt");
     if (selectValue("pointDistributionExpiryMode") === "absolute" && !expiresAtInput) throw new Error("请选择失效时间");
     await httpPost("/api/activations", {
@@ -7478,6 +7506,7 @@ function userProfile(user: PublicUser): PlayerProfile {
     subtitle: user.subtitle,
     hasAdvancedPerk: user.hasAdvancedPerk,
     points: user.points,
+    rating:user.rating, frame:user.frame,
   };
 }
 
@@ -7813,7 +7842,7 @@ function updatePointDistributionFields(): void {
   const average = document.getElementById("pointDistributionAverageHint");
   if (average) average.textContent = `人均获得：${formatAverage(totalPoints / maxUses)}`;
   const total = document.getElementById("pointDistributionTotalHint");
-  if (total) total.textContent = `总发放积分数：${maxUses * perUserPoints}`;
+  if (total) total.textContent = `总发放Au数：${maxUses * perUserPoints}`;
 }
 
 function updateBulkGrantHints(): void {
@@ -7827,7 +7856,7 @@ function updateBulkGrantHints(): void {
   const average = document.getElementById("bulkGrantAverageHint");
   if (average) average.textContent = `人均获得：${selectedCount ? formatAverage(totalPoints / selectedCount) : "0"}`;
   const total = document.getElementById("bulkGrantTotalHint");
-  if (total) total.textContent = `总发放积分数：${selectedCount * (Number.isFinite(perUserPoints) ? perUserPoints : 0)}`;
+  if (total) total.textContent = `总发放Au数：${selectedCount * (Number.isFinite(perUserPoints) ? perUserPoints : 0)}`;
 }
 
 function updateActivationGrantFields(id: "Admin" | "Advanced"): void {

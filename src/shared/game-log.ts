@@ -32,7 +32,7 @@ export function buildGameLogCsv(game: AnyGameState, roomCode = ""): string {
     "剩余卡牌",
     "溶液区",
     "生成物区",
-    ...(includePointColumns ? ["积分操作", "当前累计积分"] : []),
+    ...(includePointColumns ? ['反应分','功能牌分','炸次数','最终积分','Au (mol)','水平变化'] : []),
     "剩余出牌数",
     "等待时间(毫秒)",
     "当前玩家",
@@ -42,9 +42,6 @@ export function buildGameLogCsv(game: AnyGameState, roomCode = ""): string {
     "弃牌堆",
     "回放快照",
     "倍率",
-    ...(custom
-      ? ["归一化积分变化", "底注", "当前 stake", "最终 raw delta（每名败者）", "cap 缩放系数", "最终 delta（每名败者）", "赢家最终 delta", "是否实际结算账户积分"]
-      : []),
   ];
   const events = normalizedEvents(game);
   const rows = events.map((event) => [
@@ -64,7 +61,7 @@ export function buildGameLogCsv(game: AnyGameState, roomCode = ""): string {
     event.remainingCards.map(cardLabel).join(" "),
     formatSolution(event.solutionCards ?? []),
     formatProductGroups(event.productGroups ?? []),
-    ...(includePointColumns ? [event.pointsOperation ?? "", String(event.cumulativePoints ?? game.scoring?.total ?? 0)] : []),
+    ...(includePointColumns ? personalColumns(game,event) : []),
     String(event.remainingActionPoints ?? game.actionPoints ?? 0),
     String(event.waitMs ?? 0),
     event.currentPlayerId ?? "",
@@ -74,20 +71,15 @@ export function buildGameLogCsv(game: AnyGameState, roomCode = ""): string {
     (event.discardCards ?? []).map(cardLabel).join(" "),
     event.snapshot ? JSON.stringify(event.snapshot) : "",
     formatGameLogMultiplier(event.scoreMultiplier ?? fallbackEventMultiplier(game, event)),
-    ...(custom
-      ? [
-          event.normalizedPointsOperation ?? "",
-          String(game.scoring?.baseBet ?? 0),
-          String(game.scoring?.stake ?? 0),
-          String(game.scoring?.total ?? 0),
-          game.scoring?.customCapScale === undefined ? "" : String(game.scoring.customCapScale),
-          game.scoring?.settlementAmountPerLoser === undefined ? "" : String(game.scoring.settlementAmountPerLoser),
-          game.scoring?.winnerGrossPoints === undefined ? "" : String(game.scoring.winnerGrossPoints),
-          game.scoring?.settlesPoints === true ? "是" : "否",
-        ]
-      : []),
   ]);
   return [headers, ...rows].map((row) => row.map(spreadsheetCsvCell).join(",")).join("\r\n");
+}
+
+function personalColumns(game:AnyGameState, event:GameEventLogEntry) {
+  const award = game.scoring?.awards?.find(a=>a.id===event.playerId);
+  const stats = event.playerId && event.snapshot?.scoring?.individual?.[event.playerId];
+  const final = award?.points.toFixed(2) ?? '';
+  return [stats ? String(stats.reactions):'',stats ? String(stats.functions):'',stats ? String(stats.bombs):'',final,final,award?.delta.toFixed(2)??''];
 }
 
 export function gameLogFileName(game: AnyGameState, roomCode = ""): string {

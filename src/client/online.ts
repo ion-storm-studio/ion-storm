@@ -18,6 +18,7 @@
  *
  * 本模块顶层不调用 getBridge()（只在函数体内调用），所以模块求值顺序不影响正确性。
  */
+import { apiFetch, endpoint } from './mobile.js';
 import { getBridge } from "./context.js";
 import { toast } from "./dom.js";
 
@@ -60,12 +61,12 @@ export async function readJsonResponse(res: Response): Promise<any> {
 }
 
 export async function httpGet(path: string) {
-  const res = await fetch(path, { headers: authHeaders(false) });
+  const res = await apiFetch(path, { headers: authHeaders(false) });
   return readJsonResponse(res);
 }
 
 export async function httpPost(path: string, body: Record<string, unknown>) {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify(body),
@@ -74,7 +75,7 @@ export async function httpPost(path: string, body: Record<string, unknown>) {
 }
 
 export async function httpPatch(path: string, body: Record<string, unknown>) {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method: "PATCH",
     headers: authHeaders(),
     body: JSON.stringify(body),
@@ -83,7 +84,7 @@ export async function httpPatch(path: string, body: Record<string, unknown>) {
 }
 
 export async function httpDelete(path: string, body?: unknown) {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method: "DELETE",
     headers: authHeaders(Boolean(body)),
     body: body ? JSON.stringify(body) : undefined,
@@ -175,7 +176,8 @@ export function connectSocket(code: string, contextVersion = getBridge().gameCon
   const wsProtocol = location.protocol === "https:" ? "wss" : "ws";
   let nextSocket: WebSocket;
   try {
-    nextSocket = new WebSocket(`${wsProtocol}://${location.host}/ws?code=${encodeURIComponent(code)}`);
+    const origin = endpoint ? endpoint.replace(/^https:/,'wss:') : `${wsProtocol}://${location.host}`;
+    nextSocket = new WebSocket(`${origin}/ws?code=${encodeURIComponent(code)}`);
   } catch {
     startHttpFallback(code, contextVersion);
     scheduleSocketReconnect(code, contextVersion);

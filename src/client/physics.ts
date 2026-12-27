@@ -789,6 +789,10 @@ function startMotion(container: HTMLElement): void {
   let last = 0;
 
   const tick = (timestamp: number): void => {
+    if (last && timestamp - last < 30 && Math.min(innerWidth,innerHeight) < 768) {
+      raf = requestAnimationFrame(tick);
+      return;
+    }
     if (!container.isConnected) {
       stopMotion(true);
       return;

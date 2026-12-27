@@ -224,7 +224,7 @@ export function sortUsersForLeaderboard(users: readonly PublicUser[]): PublicUse
 
 /** 用户列表的积分总和（批量发放积分弹窗顶部那行）。 */
 export function usersTotalPoints(users: readonly PublicUser[]): number {
-  return users.reduce((sum, user) => sum + user.points, 0);
+  return Number(users.reduce((sum, user) => sum + (user.au ?? 0), 0).toFixed(2));
 }
 
 /** 自定义规则里是否按人数写了不同的牌堆/发牌（写了就把房间人数锁死）。 */

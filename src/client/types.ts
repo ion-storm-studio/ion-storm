@@ -19,6 +19,11 @@ export type ClientGame = AnyGameState;
 // ---------------------------------------------------------------------------
 
 export type PublicUser = {
+  au?: number;
+  rating?: number;
+  owned?: string[];
+  frame?: string;
+  back?: string;
   id: string;
   username: string;
   nickname: string;

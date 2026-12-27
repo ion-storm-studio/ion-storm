@@ -7,7 +7,7 @@
  *
  * 这里放三样东西：
  *   1. 两个管理弹窗与两行渲染器（renderInviteModal / renderInviteRow / renderActivationModal / renderActivationRow）；
- *   2. 编辑邀请码、编辑激活码、积分红包、兑换、删除确认这几个 DialogState 渲染器；
+ *   2. 编辑邀请码、编辑激活码、Au红包、兑换、删除确认这几个 DialogState 渲染器；
  *   3. 一堆「把邀请码/激活码的字段翻译成表格文案」的纯汇总函数（原来紧挨着 app.ts 的绑定逻辑）。
  *
  * 共享状态一律走 context.ts 的 getBridge()，本模块只读不写：
@@ -41,7 +41,7 @@ export function renderInviteModal(): string {
         <div class="user-table-wrap">
           <table class="user-table">
             <thead>
-              <tr><th>邀请码</th><th>注册额度</th><th>已注册</th><th>失效时间</th><th>注册身份</th><th>初始积分</th><th>初始头衔</th><th>昵称颜色</th><th>专属房间号</th><th>初始权限</th><th>自定义模式额度</th><th>管理员期限</th><th>高级期限</th><th>高级 AI</th><th>创建时间</th><th>操作</th></tr>
+              <tr><th>邀请码</th><th>注册额度</th><th>已注册</th><th>失效时间</th><th>注册身份</th><th>初始Au</th><th>初始头衔</th><th>昵称颜色</th><th>专属房间号</th><th>初始权限</th><th>自定义模式额度</th><th>管理员期限</th><th>高级期限</th><th>高级 AI</th><th>创建时间</th><th>操作</th></tr>
             </thead>
             <tbody>
               ${invitations.map(renderInviteRow).join("")}
@@ -94,12 +94,12 @@ export function renderActivationModal(): string {
         <div class="settings-toolbar">
           <button class="btn primary" data-act="new-activation">新激活码</button>
           <button class="btn" data-act="grant-points">发送激活码红包</button>
-          <button class="btn" data-act="bulk-grant-points">一键发放积分</button>
+          <button class="btn" data-act="bulk-grant-points">一键发放Au</button>
         </div>
         ${activationModalError ? `<div class="form-error">${escapeHtml(activationModalError)}</div>` : ""}
         <div class="user-table-wrap">
           <table class="user-table activation-management-table">
-            <thead><tr><th>激活码</th><th>类型/策略</th><th>次数</th><th>滚动周期</th><th>失效时间</th><th>积分</th><th>头衔</th><th>昵称颜色</th><th>专属房间号</th><th>管理员</th><th>高级用户</th><th>高级 AI</th><th class="management-permission-column">权限</th><th>自定义模式额度</th><th>已使用</th><th>操作</th></tr></thead>
+            <thead><tr><th>激活码</th><th>类型/策略</th><th>次数</th><th>滚动周期</th><th>失效时间</th><th>Au</th><th>头衔</th><th>昵称颜色</th><th>专属房间号</th><th>管理员</th><th>高级用户</th><th>高级 AI</th><th class="management-permission-column">权限</th><th>自定义模式额度</th><th>已使用</th><th>操作</th></tr></thead>
             <tbody>${activationCodes.map(renderActivationRow).join("")}</tbody>
           </table>
         </div>
@@ -121,7 +121,7 @@ function renderActivationRow(code: ActivationCode): string {
   return `
     <tr>
       <td>${escapeHtml(code.code)}</td>
-      <td>${pointDistribution ? (code.distributionMode === "equal" ? "积分均分" : "积分瓜分") : escapeHtml(activationPolicyLabel(code.usePolicy))}</td>
+      <td>${pointDistribution ? (code.distributionMode === "equal" ? "Au均分" : "Au瓜分") : escapeHtml(activationPolicyLabel(code.usePolicy))}</td>
       <td>${code.usePolicy === "unlimited" ? "不限" : code.maxUses}</td>
       <td>${!pointDistribution && code.windowMs ? `${Math.round(code.windowMs / 86_400_000)} 日` : ""}</td>
       <td>${code.expiresAt ? escapeHtml(formatDate(Date.parse(code.expiresAt))) : "永久"}</td>
@@ -158,7 +158,7 @@ export function renderEditInviteDialog(state: Extract<DialogState, { kind: "edit
           <div class="field"><label>有效期限</label><select id="inviteExpiryMode"><option value="never" ${neverExpires ? "selected" : ""}>永久有效</option><option value="absolute" ${neverExpires ? "" : "selected"}>指定失效时间</option></select></div>
           ${dateTimeField("inviteExpiresAt", "失效时间", invite?.expiresAt, { wrapperId: "inviteExpiresAtField", hidden: neverExpires })}
           <div class="field"><label>注册身份</label><select id="inviteRole">${roleOptions(invite?.role ?? "normal", false)}</select></div>
-          <div class="field"><label>初始积分</label><input id="invitePoints" type="number" step="1" value="${invite?.initialPoints ?? 0}" /></div>
+          <div class="field"><label>初始Au</label><input id="invitePoints" type="number" step="1" value="${invite?.initialPoints ?? 0}" /></div>
           <div class="field"><label>初始头衔</label><input id="inviteTitle" maxlength="24" value="${escapeAttr(invite?.initialTitle ?? "")}" /></div>
           <div class="field"><label>昵称颜色</label><input id="inviteNicknameColor" maxlength="7" placeholder="#008F8F" value="${escapeAttr(invite?.initialNicknameColor ?? "")}" /></div>
           <div class="field"><label>初始权限</label><select id="invitePermissionMode"><option value="none" ${invite?.permissions ? "" : "selected"}>使用身份组默认</option><option value="custom" ${invite?.permissions ? "selected" : ""}>自定义权限</option></select></div>
@@ -169,7 +169,6 @@ export function renderEditInviteDialog(state: Extract<DialogState, { kind: "edit
           ${renderInvitationGrantFields(invite, "admin", "管理员", invite?.role ?? "normal")}
           ${renderInvitationGrantFields(invite, "advanced", "高级用户", invite?.role ?? "normal")}
           ${renderAdvancedAiGrantFields("invite", invite?.advancedAiDurationMs, invite?.advancedAiExpiresAt)}
-          ${renderInvitationTaxFields(invite)}
         </div>
         <div class="top-actions"><button class="btn primary" data-act="submit-invite-edit" data-code="${escapeAttr(invite?.code ?? "")}">保存</button></div>
       </section>
@@ -239,8 +238,8 @@ export function renderEditActivationDialog(state: Extract<DialogState, { kind: "
           <div id="activationWindowDaysField" class="field ${rolling ? "" : "is-hidden"}"><label>滚动周期（日）</label><input id="activationWindowDays" type="number" min="1" step="1" value="${activation?.windowMs ? Math.round(activation.windowMs / 86_400_000) : 7}" /></div>
           <div class="field"><label>有效期限</label><select id="activationExpiryMode"><option value="never" ${neverExpires ? "selected" : ""}>永久有效</option><option value="absolute" ${neverExpires ? "" : "selected"}>指定失效时间</option></select></div>
           ${dateTimeField("activationExpiresAt", "失效时间", activation?.expiresAt, { wrapperId: "activationExpiresAtField", hidden: neverExpires })}
-          <div class="field"><label>增加积分</label><input id="activationPoints" type="number" step="1" value="${activation?.points ?? 0}" /></div>
-          <div id="activationBalanceGuardField" class="field ${(activation?.points ?? 0) < 0 ? "" : "is-hidden"}"><label>扣分保护</label><select id="activationBalanceGuard"><option value="false" ${activation?.requireNonNegativeBalance ? "" : "selected"}>允许兑换后为负</option><option value="true" ${activation?.requireNonNegativeBalance ? "selected" : ""}>兑换后必须非负</option></select></div>
+          <div class="field"><label>增加Au</label><input id="activationPoints" type="number" step="1" value="${activation?.points ?? 0}" /></div>
+          <div id="activationBalanceGuardField" class="field ${(activation?.points ?? 0) < 0 ? "" : "is-hidden"}"><label>扣款保护</label><select id="activationBalanceGuard"><option value="false" ${activation?.requireNonNegativeBalance ? "" : "selected"}>允许兑换后为负</option><option value="true" ${activation?.requireNonNegativeBalance ? "selected" : ""}>兑换后必须非负</option></select></div>
           <div class="field"><label>头衔</label><select id="activationTitleMode"><option value="default" ${titleMode === "default" ? "selected" : ""}>默认（不改变）</option><option value="fixed" ${titleMode === "fixed" ? "selected" : ""}>固定</option><option value="user-custom" ${titleMode === "user-custom" ? "selected" : ""}>用户自定义</option></select></div>
           <div id="activationFixedTitleField" class="field ${titleMode === "fixed" ? "" : "is-hidden"}"><label>固定头衔</label><input id="activationTitle" maxlength="24" value="${escapeAttr(activation?.title ?? "")}" /></div>
           <div class="field"><label>昵称颜色</label><select id="activationNicknameColorMode"><option value="default" ${nicknameColorMode === "default" ? "selected" : ""}>默认（不改变）</option><option value="fixed" ${nicknameColorMode === "fixed" ? "selected" : ""}>固定</option><option value="user-custom" ${nicknameColorMode === "user-custom" ? "selected" : ""}>用户自定义</option></select></div>
@@ -248,7 +247,6 @@ export function renderEditActivationDialog(state: Extract<DialogState, { kind: "
           ${renderActivationGrantFields(activation, "admin", "管理员")}
           ${renderActivationGrantFields(activation, "advanced", "高级用户")}
           ${renderAdvancedAiGrantFields("activation", activation?.advancedAiDurationMs, activation?.advancedAiExpiresAt)}
-          ${renderActivationTaxFields(activation)}
           <div class="field"><label>权限</label><select id="activationPermissionMode"><option value="default" ${customPermissions ? "" : "selected"}>使用身份组默认</option><option value="custom" ${customPermissions ? "selected" : ""}>自定义权限</option></select></div>
           <div id="activationPermissionFields" class="invite-permission-fields ${customPermissions ? "" : "is-hidden"}">${renderPermissionFields("activation", activation?.permissions, { partial: true })}</div>
           <div class="field wide"><label>自定义模式额度</label><select id="activationCustomModeLimitMode"><option value="default" ${customModeLimits ? "" : "selected"}>不发放（继续使用全局最高设置）</option><option value="custom" ${customModeLimits ? "selected" : ""}>发放特殊额度</option></select><small>独立于权限，可单独设置有效期。</small></div>
@@ -280,17 +278,17 @@ export function renderPointDistributionDialog(state: Extract<DialogState, { kind
     <div class="modal-backdrop">
       <section class="modal panel edit-dialog">
         <div class="modal-head"><h2>${activation ? "编辑激活码红包" : "发送激活码红包"}</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        <p class="dialog-subtitle">玩家总积分数：${usersTotalPoints(managedUsers)}</p>
+        <p class="dialog-subtitle">玩家总Au数：${usersTotalPoints(managedUsers)}</p>
         ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
         <div class="setup-grid modal-grid point-distribution-grid">
           <div class="field"><label>激活码</label><input id="pointDistributionCode" maxlength="32" value="${escapeAttr(activation?.code ?? "")}" ${activation ? "disabled" : ""} /></div>
           ${locked
-      ? `<div class="field wide"><label>发放规则</label><p class="muted">${distributionMode === "equal" ? "均分" : "瓜分"}；${activation?.maxUses ?? 0} 次；总积分 ${activation?.totalPoints ?? 0}</p></div>`
+      ? `<div class="field wide"><label>发放规则</label><p class="muted">${distributionMode === "equal" ? "均分" : "瓜分"}；${activation?.maxUses ?? 0} 次；总Au ${activation?.totalPoints ?? 0}</p></div>`
       : `
               <div class="field"><label>发放模式</label><select id="pointDistributionMode"><option value="random" ${distributionMode === "random" ? "selected" : ""}>瓜分</option><option value="equal" ${distributionMode === "equal" ? "selected" : ""}>均分</option></select></div>
               <div class="field"><label>领取人数</label><input id="pointDistributionMaxUses" type="number" min="1" max="${maximumUses}" step="1" value="${maxUses}" /><small>当前注册用户共 ${maximumUses} 人</small></div>
-              <div id="pointDistributionRandomField" class="field ${distributionMode === "random" ? "" : "is-hidden"}"><label>发放总积分数</label><input id="pointDistributionTotalPoints" type="number" min="1" step="1" value="${totalPoints}" /><small id="pointDistributionAverageHint" class="calculated-hint">人均获得：${formatAverage(totalPoints / Math.max(1, maxUses))}</small></div>
-              <div id="pointDistributionEqualField" class="field ${distributionMode === "equal" ? "" : "is-hidden"}"><label>每个人得到的积分数</label><input id="pointDistributionPerUserPoints" type="number" min="1" step="1" value="${perUserPoints}" /><small id="pointDistributionTotalHint" class="calculated-hint">总发放积分数：${perUserPoints * maxUses}</small></div>
+              <div id="pointDistributionRandomField" class="field ${distributionMode === "random" ? "" : "is-hidden"}"><label>发放总Au数</label><input id="pointDistributionTotalPoints" type="number" min="1" step="1" value="${totalPoints}" /><small id="pointDistributionAverageHint" class="calculated-hint">人均获得：${formatAverage(totalPoints / Math.max(1, maxUses))}</small></div>
+              <div id="pointDistributionEqualField" class="field ${distributionMode === "equal" ? "" : "is-hidden"}"><label>每个人得到的Au数</label><input id="pointDistributionPerUserPoints" type="number" min="1" step="1" value="${perUserPoints}" /><small id="pointDistributionTotalHint" class="calculated-hint">总发放Au数：${perUserPoints * maxUses}</small></div>
             `}
           <div class="field"><label>有效期限</label><select id="pointDistributionExpiryMode"><option value="never" ${neverExpires ? "selected" : ""}>永久有效</option><option value="absolute" ${neverExpires ? "" : "selected"}>指定失效时间</option></select></div>
           ${dateTimeField("pointDistributionExpiresAt", "失效时间", activation?.expiresAt, { wrapperId: "pointDistributionExpiresAtField", hidden: neverExpires })}

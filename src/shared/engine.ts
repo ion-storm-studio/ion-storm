@@ -23,6 +23,7 @@ import type {
   ProductGroup,
   ReactionGroup,
 } from "./types.js";
+import { used, reaction, affected, metrics } from './personal-score.js';
 import { addGameLogMultiplier, currentGameLogMultiplier, multiplyGameLogMultiplier } from "./game-log-score.js";
 
 export const TURN_MS = 60_000;
@@ -100,7 +101,7 @@ export function createGame(options: CreateGameOptions): GameState {
     ? Math.max(0, Math.min(players.length - 1, options.startingSeat as number))
     : 0;
   const openingStartedAt = Date.now();
-  const openingDoublingEnabled = options.mode === "online" && (options.baseBet ?? 5) > 0;
+  const openingDoublingEnabled = false;
   const openingDeadlines = Object.fromEntries(
     players
       .filter((player) => eligibleOpeningPlayers.includes(player.id))
@@ -188,7 +189,10 @@ export function createGame(options: CreateGameOptions): GameState {
 }
 
 export function cloneGame(game: GameState): GameState {
-  return structuredClone(game);
+  // Completed entries are immutable. Only the new action appends to the array.
+  const copy = structuredClone({ ...game, eventLog: [] as GameEventLogEntry[] });
+  copy.eventLog = game.eventLog?.slice() ?? [];
+  return copy;
 }
 
 export function createLocalRematch(previous: GameState): GameState {
@@ -268,7 +272,6 @@ export function applyAction(input: GameState, playerId: string, action: ActionIn
       if (!player) return { ok: false, message: "玩家不存在", game };
       const opening = game.openingExchange;
       if (!opening?.eligiblePlayerIds.includes(player.id)) return { ok: false, message: "该玩家不在开局选择阶段", game };
-      const beforeTotal = game.scoring?.total ?? 0;
       const beforeLogHead = game.log[0];
       const event = beginActionEvent(game, player, action, source);
       opening.doubleCompletedPlayerIds ??= [];
@@ -278,14 +281,13 @@ export function applyAction(input: GameState, playerId: string, action: ActionIn
       }
       activateNextLocalOpeningPlayer(game);
       completeOpeningIfReady(game);
-      finalizeActionEvent(game, event, action, beforeTotal, beforeLogHead, source);
+      finalizeActionEvent(game, event, action, beforeLogHead, source);
       game.revision += 1;
       return { ok: true, message: "ok", game };
     }
     if (action.type !== "opening-exchange") return { ok: false, message: "开局换牌阶段只能提交换牌选择", game };
     const player = game.players.find((p) => p.id === playerId);
     if (!player) return { ok: false, message: "玩家不存在", game };
-    const beforeTotal = game.scoring?.total ?? 0;
     const beforeLogHead = game.log[0];
     const event = beginActionEvent(game, player, action, source);
     const exchange = resolveOpeningExchange(game, player, action.discard);
@@ -294,7 +296,7 @@ export function applyAction(input: GameState, playerId: string, action: ActionIn
       event.remainingCards = [...player.hand];
       return { ok: false, message: exchange.message, game };
     }
-    finalizeActionEvent(game, event, action, beforeTotal, beforeLogHead, source);
+    finalizeActionEvent(game, event, action, beforeLogHead, source);
     game.revision += 1;
     trimLog(game);
     return { ok: true, message: "ok", game };
@@ -308,11 +310,16 @@ export function applyAction(input: GameState, playerId: string, action: ActionIn
 
   if (source === "timeout") markTimeout(game, player);
   else markNormal(game, player);
-  const beforeTotal = game.scoring?.total ?? 0;
   const beforeLogHead = game.log[0];
   const event = beginActionEvent(game, player, requestedAction, source);
   game.tableFx = {};
 
+  const turns = game.scoring?.turns ?? 1;
+  if (requestedAction.type === 'counter-draw' || requestedAction.type === 'wang-zha') {
+    used(game.scoring, player.id, requestedAction.type === 'counter-draw' ? requestedAction.method : 'WangZha');
+  } else if ('card' in requestedAction) {
+    used(game.scoring, player.id, requestedAction.card, 'count' in requestedAction ? requestedAction.count : 1);
+  }
   switch (requestedAction.type) {
     case "accept-draw":
       resolveAcceptDraw(game, player);
@@ -363,16 +370,17 @@ export function applyAction(input: GameState, playerId: string, action: ActionIn
       break;
   }
 
-  finalizeActionEvent(game, event, requestedAction, beforeTotal, beforeLogHead, source);
+  finalizeActionEvent(game, event, requestedAction, beforeLogHead, source);
   game.revision += 1;
   if (player.hand.length === 0) {
+    if (game.scoring) game.scoring.turns = turns;
     game.status = "ended";
     game.winnerId = player.id;
     game.log.unshift(`${player.nickname} 获胜`);
     const terminal = appendGameEvent(game, player, {
       category: "终局",
       operation: "对局结束",
-      result: game.mode === "online" ? `${player.nickname} 获胜；累计积分 ${game.scoring?.total ?? 0}` : `${player.nickname} 获胜`,
+      result: `${player.nickname} 获胜`,
     });
     saveReplayFrame(game, terminal);
   }
@@ -455,7 +463,6 @@ function appendGameEvent(
     solutionCards: [...game.zones.solution],
     productGroups: game.zones.products.map((product) => [...product.cards]),
     pointsOperation: game.mode === "online" ? input.pointsOperation : undefined,
-    cumulativePoints: game.mode === "online" ? game.scoring?.total ?? 0 : undefined,
     scoreMultiplier: currentGameLogMultiplier(game),
     remainingActionPoints: logRemainingActionPoints(game, player),
   };
@@ -478,26 +485,19 @@ function finalizeActionEvent(
   game: GameState,
   event: GameEventLogEntry,
   action: ActionIntent,
-  beforeTotal: number,
   beforeLogHead: string | undefined,
   source: "normal" | "timeout",
 ): void {
   const player = event.playerId ? game.players.find((item) => item.id === event.playerId) : undefined;
   const messages = newLogMessages(game.log, beforeLogHead);
-  const afterTotal = game.scoring?.total ?? 0;
   const operationMessages = messages.filter((line) => !isReactionLogMessage(line));
   event.result = `${source === "timeout" ? "超时托管；" : ""}${operationMessages.join("；") || "操作完成"}`;
   event.remainingCards = [...(player?.hand ?? [])];
   event.solutionCards = [...game.zones.solution];
   event.productGroups = game.zones.products.map((product) => [...product.cards]);
-  if (game.mode === "online") {
-    const doubled =
-      beforeTotal > 0 &&
-      (action.type === "wang-zha" ||
-        (action.type === "play-function" && action.card === "AddSodium") ||
-        action.type === "counter-draw");
-    event.pointsOperation = doubled ? "×2" : undefined;
-    event.cumulativePoints = doubled ? beforeTotal * 2 : messages.some(isReactionLogMessage) ? beforeTotal : afterTotal;
+  if (game.scoring && player) {
+    const stats = metrics(game.scoring, player.id);
+    event.result += `；反应分 ${stats.reactions}，功能分 ${stats.functions}，炸 ${stats.bombs} 次`;
   }
   event.scoreMultiplier = currentGameLogMultiplier(game);
   event.remainingActionPoints = logRemainingActionPoints(game, player);
@@ -587,7 +587,6 @@ export function drawCards(
     if (!card) break;
     player.hand.push(card);
     drawn.push(card);
-    const points = context.scorePlayer ? addScore(game, context.scorePlayer, 1) : 0;
     if (!context.suppressLog) {
       appendGameEvent(game, player, {
         category: context.category ?? "摸牌",
@@ -595,7 +594,6 @@ export function drawCards(
         quantity: 1,
         cards: [card],
         result: context.result ?? "加入手牌",
-        pointsOperation: points > 0 ? `+${points}` : undefined,
       });
     }
   }
@@ -723,7 +721,7 @@ function completeOpeningExchange(game: GameState): void {
     operation: "开局选择结束",
     result:
       game.mode === "online"
-        ? `底注 ${game.scoring?.baseBet ?? 0}；开局倍率 ${game.scoring?.multiplier ?? 1}；当前累计积分 ${game.scoring?.total ?? 0}`
+        ? "按个人表现独立结算"
         : "本地开局选择已完成",
   });
   triggerTurnStart(game);
@@ -817,9 +815,9 @@ function resolveReactionTarget(
     game.zones.products.push(makeProduct(target.kind, cards, target.label));
   }
   if (leftover > 0) game.zones.solution.push(...Array(leftover).fill(card));
+  reaction(game.scoring, player.id, cards.length, target.groupCount);
   const bonus = Math.ceil(cards.length / 2);
   game.actionPoints += bonus;
-  const points = addScore(game, player, bonus);
   const result = `${formatCardList(cards)} 发生反应，生成${kindLabel(target.kind)}，额外获得 ${bonus} 次出牌机会`;
   game.log.unshift(`${player.nickname}：${result}`);
   appendGameEvent(game, player, {
@@ -828,7 +826,6 @@ function resolveReactionTarget(
     quantity: cards.length,
     cards,
     result,
-    pointsOperation: points > 0 ? `+${points}` : undefined,
   });
 }
 
@@ -911,6 +908,7 @@ function resolveFunction(game: GameState, player: PlayerState, card: CardId): vo
       game.zones.discard.push(...removed);
       game.zones.solution = game.zones.solution.filter((ion) => !COLOR_IONS.has(ion));
       game.log.unshift(`${player.nickname} 使用褪色，移除 ${formatCardList(removed)}`);
+      affected(game.scoring, player.id, n);
       queueDrawOrSpend(game, player, nextSeat(game, player.seat), 2 * n, "褪色", card);
       break;
     }
@@ -921,6 +919,7 @@ function resolveFunction(game: GameState, player: PlayerState, card: CardId): vo
         const n = removed.length;
         game.zones.discard.push(...game.zones.solution.splice(0));
         game.log.unshift(`${player.nickname} 使用蒸馏，移除 ${formatCardList(removed)}`);
+        affected(game.scoring, player.id, n);
         queueDrawOrSpend(game, player, nextSeat(game, player.seat), n, "蒸馏", card);
       } else {
         game.log.unshift(`${player.nickname} 蒸馏无效：场上存在沉淀/气体/特殊物质`);
@@ -963,6 +962,8 @@ function resolveStrongReagent(game: GameState, player: PlayerState, reagent: Car
     if (!changed && extra.length === 0) break;
   }
   game.zones.discard.push(...reacting);
+  affected(game.scoring, player.id, reacting.length);
+  reaction(game.scoring, player.id, reacting.length);
   const result = `${label}与 ${formatCardList(reacting)} 反应并弃置这些牌`;
   game.log.unshift(`${player.nickname} 使用${result}`);
   appendGameEvent(game, player, {
@@ -1007,7 +1008,8 @@ function resolveEnoughChoice(game: GameState, player: PlayerState, selectedCard:
   }
   game.zones.discard.push(...reacting);
   game.actionPoints += reacting.length;
-  const points = addScore(game, player, reacting.length);
+  affected(game.scoring, player.id, reacting.length);
+  reaction(game.scoring, player.id, reacting.length);
   const reactionResult = `足量 ${cardText(selectedCard)} 与 ${formatCardList(reacting)} 反应，反应牌全部弃置`;
   appendGameEvent(game, player, {
     category: "反应",
@@ -1015,7 +1017,6 @@ function resolveEnoughChoice(game: GameState, player: PlayerState, selectedCard:
     quantity: reacting.length,
     cards: reacting,
     result: reactionResult,
-    pointsOperation: points > 0 ? `+${points}` : undefined,
   });
   game.log.unshift(
     `${player.nickname} 为足量打出 ${selectedCount} 张 ${cardText(selectedCard)}，与 ${formatCardList(reacting)} 反应并获得 ${reacting.length} 次出牌机会`,
@@ -1042,15 +1043,14 @@ function resolveImpurity(game: GameState, player: PlayerState): void {
   const ionIndex = ionIndexes[Math.floor(Math.random() * ionIndexes.length)];
   const drawn = game.zones.drawPile.splice(ionIndex, 1)[0];
   (game.tableFx ??= {}).revealed = drawn;
+  affected(game.scoring, player.id, 1);
   player.hand.push(drawn);
-  const points = addScore(game, player, 1);
   appendGameEvent(game, player, {
     category: "摸牌",
     operation: "杂质翻牌",
     quantity: 1,
     cards: [drawn],
     result: "杂质翻出离子牌并加入手牌",
-    pointsOperation: points > 0 ? `+${points}` : undefined,
   });
   const targets = findReactionTargets(game, drawn, 1);
   game.log.unshift(`${player.nickname} 的杂质翻出 ${LABELS[drawn]}`);
@@ -1077,6 +1077,7 @@ function removeProductsBy(
   functionCard: CardId,
   drawMultiplier = 1,
 ): void {
+  affected(game.scoring, player.id, game.zones.products.filter(predicate).flatMap(p => p.cards).filter(isIon).length);
   const removed = game.zones.products.filter(predicate);
   const kept = game.zones.products.filter((p) => !predicate(p));
   game.zones.products = kept;
@@ -1327,6 +1328,7 @@ function resolveAddSodium(game: GameState, player: PlayerState, label: string): 
 }
 
 function triggerTurnStart(game: GameState): void {
+  if (game.scoring) game.scoring.turns = (game.scoring.turns ?? 0) + 1;
   let guard = 0;
   while (guard++ < game.players.length) {
     const current = currentPlayer(game);
@@ -1416,6 +1418,7 @@ function queueDrawOrSpend(
 }
 
 function resolveFollowFunction(game: GameState, player: PlayerState, card: CardId): void {
+  affected(game.scoring, player.id, game.scoring?.lastAffected ?? 0);
   const pending = game.pendingDraw;
   if (!pending || pending.functionCard !== card) return;
   applyTurnStartRadiation(game, player.seat);
@@ -1822,23 +1825,8 @@ function minHandSeatsFrom(game: GameState, startSeat: number): number[] {
   return seats;
 }
 
-function addScore(game: GameState, player: PlayerState, units: number): number {
-  addGameLogMultiplier(game, units);
-  const scoring = game.scoring;
-  if (!scoring || scoring.baseBet <= 0 || units <= 0) return 0;
-  const points = units * scoring.stake;
-  scoring.total = (scoring.total ?? scoring.stake) + points;
-  if (!player.bot) scoring.pendingByPlayerId[player.id] = (scoring.pendingByPlayerId[player.id] ?? 0) + points;
-  return points;
-}
-
 function doubleScore(game: GameState, player: PlayerState): void {
-  multiplyGameLogMultiplier(game, 2);
-  const scoring = game.scoring;
-  if (!scoring || scoring.baseBet <= 0) return;
-  const current = scoring.total ?? scoring.stake;
-  scoring.total = current * 2;
-  if (!player.bot) scoring.pendingByPlayerId[player.id] = (scoring.pendingByPlayerId[player.id] ?? 0) + current;
+  if (game.scoring) metrics(game.scoring, player.id).bombs++;
 }
 
 export function recommendedHandSize(players: number): number {

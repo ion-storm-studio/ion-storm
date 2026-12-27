@@ -16,7 +16,8 @@ import { parseCustomRules } from "../shared/custom-rules-parser.js";
 import type { ResolvedCustomRules } from "../shared/custom-rules-types.js";
 import { CUSTOM_LIMITS, canonicalCustomRulesHash, customRulesSourceForRoom, requiredPlayersFromDeal } from "../shared/custom-rules-types.js";
 import { resolveCustomMaxBaseBet, resolveCustomSettlementCap, setupPlayersRange } from "../shared/custom-limits.js";
-import { calculateCustomSettlement } from "../shared/custom-settlement.js";
+import { calculateAwards } from '../shared/personal-score.js';
+import { publicStats } from '../shared/economy.js';
 import { PLATFORM_PRESET } from "../shared/generated/custom-json.generated.js";
 import { decodeStaticRequestPath, isProtectedAdvancedAiAssetPath, safeCookieValue } from "../shared/http-security.js";
 import { isCustomGame, normalizeRulesetMode } from "../shared/types.js";
@@ -70,6 +71,12 @@ const customRulesJsonParser = express.json({ limit: CUSTOM_LIMITS.maxDocumentByt
 const winMusicJsonParser = express.json({ limit: 14 * 1024 * 1024 });
 
 app.use((req, res, next) => {
+  if (req.headers.origin === 'https://localhost' && req.path.startsWith('/api/')) {
+    res.set('Access-Control-Allow-Origin','https://localhost');
+    res.set('Access-Control-Allow-Headers','Authorization, Content-Type, X-Ion-Device-Id, X-Ion-Browser-Fingerprint');
+    res.set('Access-Control-Allow-Methods','GET, POST, PATCH, DELETE, OPTIONS');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+  }
   if (req.method === "POST" && /^\/api\/users\/[^/]+\/music$/.test(req.path)) {
     return winMusicJsonParser(req, res, next);
   }
@@ -124,6 +131,24 @@ app.post("/api/auth/logout", async (req, res) => {
 app.get("/api/auth/me", async (req, res) => {
   const user = await authFromRequest(req);
   res.json({ user: user ? users.publicFor(user, true, user) : undefined });
+});
+
+app.get('/api/home/:id', async (req, res) => {
+  const user = users.userById(req.params.id);
+  if (!user) return res.status(404).json({error:'没有找到该玩家'});
+  const { nickname, nicknameColor, subtitle, frame, rating } = users.profileFor(user);
+  res.json({ nickname, nicknameColor, subtitle, frame, rating, ...publicStats(user) });
+});
+
+app.post('/api/shop', async (req, res) => {
+  const user = await authFromRequest(req);
+  if (!user) return res.status(401).json({error:'请先登录'});
+  try {
+    const result = await users.shop(user, req.body ?? {});
+    res.json({ ...result, user:users.publicFor(user, true, user) });
+  } catch (error) {
+    res.status(400).json({error:error instanceof Error ? error.message : '交易失败'});
+  }
 });
 
 app.get("/api/replays", async (req, res) => {
@@ -2261,56 +2286,11 @@ async function scanOfflinePlayers(): Promise<void> {
 async function settleRoomStats(room: Room): Promise<void> {
   if (!room.game || room.game.status !== "ended") return;
   if (room.statsSettledGameId === room.game.id) return;
-  const custom = isCustomGame(room.game);
   const accountIds = room.game.players.filter((player) => !player.bot && player.accountId).map((player) => player.accountId!);
   const winner = room.game.players.find((player) => player.id === room.game?.winnerId);
-  const scoringTotal = room.game.scoring
-    ? (room.game.scoring.total ?? room.game.scoring.stake + Object.values(room.game.scoring.pendingByPlayerId).reduce((sum, value) => sum + value, 0))
-    : 0;
-  const humanPlayers = room.game.players.filter((player) => !player.bot);
-  const baseBet = room.game.scoring?.baseBet ?? 0;
-  const doubleCount = room.game.scoring?.openingDoublePlayerIds?.length ?? 0;
-  let grossWinnerPoints: number;
-  let settleAmountPerLoser = scoringTotal;
-  let customCapScale: number | undefined;
-  if (custom && isCustomGame(room.game)) {
-    // 兼容旧的未结束房间：标量不存在时，只读取开房者在旧快照中的额度。
-    const legacyCreatorPlayer = room.game.players.find((player) => player.accountId === room.creatorAccountId);
-    const legacyCreatorCap = legacyCreatorPlayer ? room.game.custom.settlementCapByPlayerId?.[legacyCreatorPlayer.id] : undefined;
-    const creatorCap = room.game.custom.settlementLoserCap !== undefined
-      ? room.game.custom.settlementLoserCap
-      : legacyCreatorCap;
-    const loserCount = [...new Set(accountIds)].filter((id) => id !== winner?.accountId).length;
-    const settlement = calculateCustomSettlement(scoringTotal, loserCount, creatorCap);
-    settleAmountPerLoser = settlement.amountPerLoser;
-    grossWinnerPoints = settlement.winnerGrossPoints;
-    customCapScale = settlement.capScale;
-  } else {
-    grossWinnerPoints = winnerGrossPoints(scoringTotal, accountIds, winner?.accountId);
-  }
-  const settlesPoints = Boolean(winner && !winner.bot && winner.accountId && humanPlayers.length >= 2 && baseBet > 0 && grossWinnerPoints > 0);
-  const rawWinnerTax = !custom && settlesPoints ? baseBet * humanPlayers.length * Math.pow(2, doubleCount) : 0;
-  const taxContext = custom ? { taxRatePercent: -1, taxWinnerPointsThreshold: undefined, winnerPointsBeforeSettlement: 0 } : users.taxContextForUserId(winner?.accountId);
-  const winnerPointsBeforeSettlement = taxContext.winnerPointsBeforeSettlement;
-  const preTaxPoints = winnerPreTaxPoints(winnerPointsBeforeSettlement, grossWinnerPoints);
-  // 自定义模式联机结算不征税
-  const winnerTax = settlesPoints
-    ? calculateWinnerTax(rawWinnerTax, grossWinnerPoints, taxContext.taxRatePercent, {
-        winnerPointsBeforeSettlement,
-        taxWinnerPointsThreshold: taxContext.taxWinnerPointsThreshold,
-      })
-    : 0;
-  if (room.game.scoring) {
-    room.game.scoring.winnerGrossPoints = grossWinnerPoints;
-    room.game.scoring.settlesPoints = settlesPoints;
-    room.game.scoring.taxRatePercent = taxContext.taxRatePercent;
-    room.game.scoring.taxWinnerPointsThreshold = taxContext.taxWinnerPointsThreshold;
-    room.game.scoring.winnerPreTaxPoints = preTaxPoints;
-    room.game.scoring.winnerTax = winnerTax;
-    if (custom) room.game.scoring.settlementAmountPerLoser = settleAmountPerLoser;
-    if (customCapScale !== undefined) room.game.scoring.customCapScale = customCapScale;
-  }
-  await users.settleGame(room.game.id, accountIds, winner?.accountId, settleAmountPerLoser, winnerTax);
+  const awards = calculateAwards(room.game);
+  if (room.game.scoring) room.game.scoring.awards = awards;
+  await users.settleGame(room.game.id, awards, winner?.accountId);
   for (const id of accountIds) room.roomGamesPlayed[id] = (room.roomGamesPlayed[id] ?? 0) + 1;
   if (winner?.accountId) room.roomGamesWon[winner.accountId] = (room.roomGamesWon[winner.accountId] ?? 0) + 1;
   room.statsSettledGameId = room.game.id;

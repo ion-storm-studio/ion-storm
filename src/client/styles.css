@@ -113,7 +113,7 @@ button:disabled {
 .mark {
   color:transparent;
   cursor:pointer;
-  background:#20242a url("/Card-back.png") center / cover no-repeat;
+  background:#20242a url("/deck.webp") center / cover no-repeat;
   border-radius:8px;
   flex:0 0 38px;
   place-items:center;
@@ -1380,7 +1380,7 @@ button:disabled {
    颜色值只是图片加载失败时的兜底。图片路径由 vite.config.ts 的 publicDir 指向 src/client/Public。 */
 .card.hidden {
   color:#0000;
-  background:#20242a url("/Card-back.png") center / cover no-repeat;
+  background:#20242a url("/deck.webp") center / cover no-repeat;
 }
 .card.custom-ion {
   border-top:var(--card-top-bar) solid var(--card-top-color,var(--card-positive,#b63e32));
@@ -1881,7 +1881,7 @@ button:disabled {
   border-radius:8px;
 }
 .pile-card,.flight-back {
-  background:#20242a url("/Card-back.png") center / cover no-repeat;
+  background:#20242a url("/deck.webp") center / cover no-repeat;
   border:1px solid #ffffff90;
   box-shadow:0 5px 12px #20242a38;
 }
@@ -1907,11 +1907,11 @@ button:disabled {
 .draw-fx-card {
   color:#fff;
   transform-origin:50%;
-  /* 动画里的牌背：与 .card.hidden 用同一张图（/Card-back.png，由 vite.config.ts 的 publicDir 指向
+  /* 动画里的牌背：与 .card.hidden 用同一张图（/deck.webp，由 vite.config.ts 的 publicDir 指向
      src/client/Public 提供）。center / cover = background-position:center + background-size:cover；
      最上面那层淡黑斜向渐变只是给「发牌 / 摸牌 xN / 昵称」这行白字压一点底，避免牌背图偏亮时糊掉。
      #20242a 是图片加载失败时的兜底色。border-radius 见下面那条，图片被圆角裁切、不会溢出。 */
-  background:linear-gradient(145deg,#00000047,#0000 46%),#20242a url("/Card-back.png") center / cover no-repeat;
+  background:linear-gradient(145deg,#00000047,#0000 46%),#20242a url("/deck.webp") center / cover no-repeat;
   border:1px solid #ffffff6b;
   border-radius:8px;
   align-content:center;

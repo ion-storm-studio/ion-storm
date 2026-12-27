@@ -1,4 +1,5 @@
 import { cardIdOf, renderCard } from "./cards.js";
+import { festivalBlast } from './festival-fx.js';
 import type { ClientGame, DealTargetPoint, RemovalOrigin } from "./types.js";
 
 type RemovalCard = RemovalOrigin["card"];
@@ -75,7 +76,8 @@ function blastTable(method: "AddSodium" | "WangZha", counter: boolean): void {
       { transform: "scale(1.65)", opacity: 0 },
     ], { duration: 560, fill: "both" });
   });
-  for (const delay of [impact, impact + 125]) {
+  const festive = festivalBlast(x, y, true, impact);
+  for (const delay of festive ? [] : [impact, impact + 125]) {
     const wave = document.createElement("div");
     wave.className = "sodium-wave";
     wave.style.left = `${x}px`;

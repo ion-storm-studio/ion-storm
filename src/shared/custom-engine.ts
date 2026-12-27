@@ -18,6 +18,7 @@ import type {
   CustomActionIntent,
   GameEventLogEntry,
 } from "./types.js";
+import { used, reaction, affected, metrics } from './personal-score.js';
 import { addGameLogMultiplier, currentGameLogMultiplier, multiplyGameLogMultiplier } from "./game-log-score.js";
 
 export interface CustomLegalAction {
@@ -285,7 +286,7 @@ export function createCustomGame(options: CreateCustomGameOptions): CustomGameSt
     sortHand(registry, player.hand);
   }
 
-  const openingDoublingEnabled = options.mode === "online" && (options.baseBet ?? 0) > 0;
+  const openingDoublingEnabled = false;
   const eligibleOpening = openingExchangeDisabled
     ? openingDoublingEnabled
       ? players.map((player) => player.id)
@@ -352,7 +353,8 @@ function resolveDefaultHandSize(rules: ResolvedCustomRules, players: number, exp
 
 export function cloneCustomGame(game: CustomGameState): CustomGameState {
   const rules = game.custom.rules;
-  const copy = structuredClone({ ...game, custom: { ...game.custom, rules: undefined } });
+  const copy: CustomGameState = structuredClone({ ...game, eventLog: [], custom: { ...game.custom, rules: undefined } });
+  copy.eventLog = game.eventLog?.slice() ?? [];
   (copy.custom as { rules?: unknown }).rules = rules;
   return copy;
 }
@@ -924,6 +926,7 @@ function resolveCustomReactionTarget(
     }
   }
   if (leftover > 0) game.zones.solution.push(...playedInstances.slice(usedPlayed));
+  reaction(game.scoring, actor, reacting.length, target.groupCount);
   const bonus = Math.ceil(reacting.length / 2);
   game.actionPoints += bonus;
   const points = addCustomScore(game, actor, bonus);
@@ -1248,6 +1251,7 @@ function advanceCustomToNextPlayer(game: CustomGameState, registry: CustomCardRe
 }
 
 function triggerCustomTurnStart(game: CustomGameState, registry: CustomCardRegistry): void {
+  if (game.scoring) game.scoring.turns = (game.scoring.turns ?? 0) + 1;
   let guard = 0;
   while (guard++ < game.players.length) {
     const current = currentCustomPlayer(game);
@@ -2418,6 +2422,7 @@ export function applyCustomAction(input: CustomGameState, playerId: PlayerId, in
 
   game.tableFx = {};
   const actionMeta = CUSTOM_ACTION_EVENT[action.kind];
+  const turns = game.scoring?.turns ?? 1;
   const logLengthBefore = game.log.length;
   const actionCards = action.instanceIds
     .map((id) => player.hand.find((instance) => instance.instanceId === id)?.cardId)
@@ -2455,6 +2460,19 @@ export function applyCustomAction(input: CustomGameState, playerId: PlayerId, in
   }
 
   game.revision += 1;
+  const bomb = game.tableFx?.card === 'WangZha' || actionCards.includes('AddSodium') || action.comboId === 'WangZha';
+  if (game.scoring && bomb) {
+    metrics(game.scoring, player.id).bombs++;
+    used(game.scoring, player.id, actionCards.includes('AddSodium') ? 'AddSodium' : 'WangZha');
+  } else {
+    for (const card of actionCards) used(game.scoring, player.id, card);
+    if (action.kind === 'follow') affected(game.scoring, player.id, game.scoring?.lastAffected ?? 0);
+    if (action.kind === 'play-operation' || action.kind === 'choice') {
+      const field = (s: CustomGameState) => [...s.zones.solution,...s.zones.products.flatMap(p=>p.cards)].filter(c=>registry.isIon(c.cardId));
+      const remaining = new Set(field(game).map(c=>c.instanceId));
+      affected(game.scoring, player.id, field(input).filter(c=>!remaining.has(c.instanceId)).length);
+    }
+  }
   const newLogLines = game.log.slice(0, Math.max(0, game.log.length - logLengthBefore));
   appendCustomEvent(game, player, {
     category: actionMeta.category,
@@ -2464,6 +2482,7 @@ export function applyCustomAction(input: CustomGameState, playerId: PlayerId, in
     result: `${[...newLogLines].reverse().join("；") || action.description}${source === "timeout" ? "（超时自动）" : ""}`,
   });
   if (player.hand.length === 0 && game.status === "playing") {
+    if (game.scoring) game.scoring.turns = turns;
     game.status = "ended";
     game.winnerId = player.id;
     game.log.unshift(`${player.nickname} 获胜`);

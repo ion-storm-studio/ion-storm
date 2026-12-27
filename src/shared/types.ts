@@ -31,6 +31,8 @@ export interface ProductGroup {
 }
 
 export interface PlayerProfile {
+  rating?: number;
+  frame?: string;
   accountId?: string;
   username: string;
   nickname?: string;
@@ -160,6 +162,10 @@ export interface ChatMessage {
 }
 
 export interface GameScoringState {
+  turns?: number;
+  lastAffected?: number;
+  individual?: Record<string, import('./personal-score.js').Metrics>;
+  awards?: import('./personal-score.js').Award[];
   baseBet: number;
   multiplier: number;
   stake: number;

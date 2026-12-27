@@ -25,7 +25,8 @@ import {
   type CustomMaxBaseBetRule,
   type CustomSettlementCapRule,
 } from "../src/shared/custom-limits.js";
-import { calculateCustomSettlement } from "../src/shared/custom-settlement.js";
+import { awardPlayer, balance, trade, wallet, publicStats, type Economy } from '../src/shared/economy.js';
+import { calculateAwards, type Award } from '../src/shared/personal-score.js';
 import { PLATFORM_PRESET } from "../src/shared/generated/custom-json.generated.js";
 import { decodeStaticRequestPath, isProtectedAdvancedAiAssetPath, safeCookieValue } from "../src/shared/http-security.js";
 import { isCustomGame, normalizeRulesetMode, type AnyActionIntent, type AnyGameState } from "../src/shared/types.js";
@@ -81,7 +82,7 @@ interface Env {
   BOOTSTRAP_SUPER_ADMIN_PASSWORD?: string;
 }
 
-interface StoredUser {
+interface StoredUser extends Economy {
   id: string;
   usernameEncrypted: string;
   usernameLookup: string;
@@ -417,10 +418,21 @@ export default {
       return stub.fetch(request);
     }
     if (url.pathname.startsWith("/api/")) {
+      const native = request.headers.get('Origin') === 'https://localhost';
+      const cors = (response: Response) => {
+        if (!native) return response;
+        const result = new Response(response.body, response);
+        result.headers.set('Access-Control-Allow-Origin','https://localhost');
+        result.headers.set('Access-Control-Allow-Headers','Authorization, Content-Type, X-Ion-Device-Id, X-Ion-Browser-Fingerprint');
+        result.headers.set('Access-Control-Allow-Methods','GET, POST, PATCH, DELETE, OPTIONS');
+        result.headers.append('Vary','Origin');
+        return result;
+      };
+      if (native && request.method === 'OPTIONS') return cors(new Response(null, {status:204}));
       try {
-        return await handleApi(request, env, url);
+        return cors(await handleApi(request, env, url));
       } catch (error) {
-        return json({ error: error instanceof Error ? error.message : "请求失败" }, 400);
+        return cors(json({ error: error instanceof Error ? error.message : "请求失败" }, 400));
       }
     }
     const normalizedAssetPath = decodeStaticRequestPath(url.pathname);
@@ -574,7 +586,7 @@ export class AccountState {
       for (const grant of grants) {
         const target = payload.users.find((user) => user.id === grant.userId);
         if (!target) throw new Error("用户不存在");
-        target.points = (target.points ?? 0) + grant.points;
+        target.auCents = balance(target) + grant.points * 100;
         target.updatedAt = now;
       }
       await this.state.storage.put("state", payload);
@@ -590,40 +602,29 @@ export class AccountState {
       await this.state.storage.put("state", payload);
       return json({ ok: true });
     }
+    if (url.pathname === '/users/shop') {
+      const user = payload.users.find(u => u.id === body.actorUserId);
+      if (!user) throw Error('请先登录');
+      const result = trade(user,body,unbiasedWorkerRandom);
+      user.updatedAt = Date.now();
+      await this.state.storage.put('state',payload);
+      return json(result);
+    }
     if (url.pathname === "/users/settle") {
-      const accountIds = [...new Set(((body.accountIds as string[] | undefined) ?? []).map(String))];
-      const winnerId = String(body.winnerAccountId ?? "");
-      const amount = Math.max(0, Math.floor(Number(body.amount ?? 0)));
-      const winnerTax = Math.max(0, Math.floor(Number(body.winnerTax ?? 0)));
-      const gameId = String(body.gameId ?? "");
-      if (!gameId) throw new Error("结算缺少游戏 ID");
-      if (payload.settledGameIds.includes(gameId)) return json({ ok: true, duplicate: true });
+      const gameId = String(body.gameId ?? '');
+      if (!gameId) throw Error('缺少游戏 ID');
+      if (payload.settledGameIds.includes(gameId)) return json({ok:true,duplicate:true});
       const now = Date.now();
-      for (const id of accountIds) {
-        const user = payload.users.find((item) => item.id === id);
-        if (!user) continue;
-        user.gamesPlayed += 1;
-        if (id === winnerId) user.gamesWon += 1;
-        recordTodayStats(user, id === winnerId, now);
+      const credited = new Set<string>();
+      for (const a of body.awards as Award[]) {
+        const user = payload.users.find(u=>u.id===a.accountId);
+        if (!user || credited.has(user.id)) continue;
+        credited.add(user.id);
+        const won = user.id === body.winnerAccountId;
+        awardPlayer(user,a,won,now);
+        recordTodayStats(user,won,now);
+        addWorkerTodayGamePointsDelta(user,a.points,now);
         user.updatedAt = now;
-      }
-      const winner = payload.users.find((item) => item.id === winnerId);
-      if (winner && amount > 0) {
-        for (const loserId of accountIds.filter((id) => id !== winnerId)) {
-          const loser = payload.users.find((item) => item.id === loserId);
-          if (!loser) continue;
-          loser.points = (loser.points ?? 0) - amount;
-          addWorkerTodayGamePointsDelta(loser, -amount, now);
-          winner.points = (winner.points ?? 0) + amount;
-          addWorkerTodayGamePointsDelta(winner, amount, now);
-          loser.updatedAt = now;
-        }
-        winner.updatedAt = now;
-      }
-      if (winner && winnerTax > 0) {
-        winner.points = (winner.points ?? 0) - winnerTax;
-        addWorkerTodayGamePointsDelta(winner, -winnerTax, now);
-        winner.updatedAt = now;
       }
       payload.settledGameIds.push(gameId);
       payload.settledGameIds = payload.settledGameIds.slice(-10_000);
@@ -920,8 +921,8 @@ export class AccountState {
       if (!user) throw new Error("用户不存在");
       if (isStoredUserDisabled(user, now)) throw new Error("账号禁用期间不能兑换激活码");
       ensureWorkerRedemptionReservedRoomCodeAllowance(user);
-      if (activation.kind !== "point-distribution" && activation.requireNonNegativeBalance && (user.points ?? 0) + activation.points < 0) {
-        throw new Error("兑换后积分不能为负数");
+      if (activation.kind !== "point-distribution" && activation.requireNonNegativeBalance && balance(user) / 100 + activation.points < 0) {
+        throw new Error("兑换后 Au 不能为负数");
       }
       return json({
         titleMode: activation.titleMode ?? "default",
@@ -944,8 +945,8 @@ export class AccountState {
         ? await prepareWorkerReservedRoomCodeGrant(this.env, payload, user, activation.reservedRoomCodeMode, body.reservedRoomCode)
         : undefined;
       const redeemedPoints = activation.kind === "point-distribution" ? workerPointDistributionReward(activation) : activation.points;
-      const nextPoints = (user.points ?? 0) + redeemedPoints;
-      if (activation.requireNonNegativeBalance && nextPoints < 0) throw new Error("兑换后积分不能为负数");
+      const nextPoints = balance(user) / 100 + redeemedPoints;
+      if (activation.requireNonNegativeBalance && nextPoints < 0) throw new Error("兑换后 Au 不能为负数");
       const titleMode = activation.titleMode ?? "default";
       const nextTitle =
         titleMode === "fixed"
@@ -961,7 +962,7 @@ export class AccountState {
             ? validateHexColor(String(body.customNicknameColor ?? ""))
             : undefined;
       activation.redemptions.push({ userId, usedAt: now, points: redeemedPoints });
-      user.points = nextPoints;
+      user.auCents = Math.round(nextPoints * 100);
       if (titleMode !== "default") user.title = nextTitle;
       if (nicknameColorMode !== "default") user.nicknameColor = nextNicknameColor;
       if (activation.kind !== "point-distribution") applyWorkerActivation(user, activation, now);
@@ -1870,6 +1871,19 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     await hydrateAdminState(env);
     return json(result);
   }
+  if (url.pathname.startsWith('/api/home/') && method === 'GET') {
+    const user = (await loadUsers(env)).find(u=>u.id===decodeURIComponent(url.pathname.slice(10)));
+    if (!user) return json({error:'没有找到该玩家'},404);
+    const { nickname,nicknameColor,subtitle,frame,rating } = profileFor(env,user);
+    return json({nickname,nicknameColor,subtitle,frame,rating,...publicStats(user)});
+  }
+  if (url.pathname === '/api/shop' && method === 'POST') {
+    mustLogin(actor);
+    const result = await adminStateMutation(env,'/users/shop',{...body,actorUserId:actor.id});
+    await hydrateAdminState(env);
+    const updated = (await loadUsers(env)).find(u=>u.id===actor.id)!;
+    return json({...result,user:publicUser(env,updated,true,true)});
+  }
   if (url.pathname === "/api/leaderboard" && method === "GET") {
     mustLogin(actor);
     const users = (await loadUsers(env)).map((user) => {
@@ -2669,9 +2683,9 @@ async function updateUser(env: Env, actor: StoredUser, targetId: string, patch: 
   }
   if (patch.points !== undefined) {
     if (!actor.superAdmin) throw new Error("只有超级管理员可以设置积分");
-    const points = Number(patch.points);
-    if (!Number.isInteger(points)) throw new Error("积分必须是整数");
-    target.points = points;
+    const n = Math.round(Number(patch.points)*100);
+    if (!Number.isSafeInteger(n)) throw Error('Au 数量无效');
+    target.auCents = n;
   }
   if (patch.taxRatePercent !== undefined) {
     if (!actor.superAdmin) throw new Error("只有超级管理员可以设置用户税收比例");
@@ -2863,6 +2877,7 @@ function publicUser(env: Env, user: StoredUser, revealAdvancedAi = false, reveal
     inviteCodeUsed: user.inviteCodeUsed,
     lastLoginAt: user.lastLoginAt,
     points: user.points ?? 0,
+    ...wallet(user),
     disabledUntil: user.disabledUntil,
     disabledPermanent: Boolean(user.disabledPermanent),
     disabled: Boolean(user.disabledPermanent || isFuture(user.disabledUntil)),
@@ -2954,6 +2969,7 @@ function profileFor(env: Env, user: StoredUser): PlayerProfile {
     subtitle: view.subtitle,
     hasAdvancedPerk: view.hasAdvancedPerk,
     points: view.points,
+    rating: view.rating, frame: view.frame,
   };
 }
 
@@ -3417,63 +3433,13 @@ function workerTaxContextForUserId(userId?: string): { taxRatePercent: number; t
 }
 
 async function settleStats(env: Env, room: Room): Promise<void> {
-  if (!room.game || room.statsSettledGameId === room.game.id) return;
-  const custom = isCustomGame(room.game);
+  if (!room.game || room.game.status !== 'ended' || room.statsSettledGameId === room.game.id) return;
   const humanPlayers = room.game.players.filter((p) => !p.bot);
   const ids = humanPlayers.filter((p) => p.accountId).map((p) => p.accountId!);
   const winner = room.game.players.find((p) => p.id === room.game?.winnerId);
-  const scoringTotal = room.game.scoring
-    ? (room.game.scoring.total ?? room.game.scoring.stake + Object.values(room.game.scoring.pendingByPlayerId).reduce((sum, value) => sum + value, 0))
-    : 0;
-  const baseBet = room.game.scoring?.baseBet ?? 0;
-  const doubleCount = room.game.scoring?.openingDoublePlayerIds.length ?? 0;
-  let grossWinnerPoints: number;
-  let settleAmountPerLoser = scoringTotal;
-  let customCapScale: number | undefined;
-  if (custom && isCustomGame(room.game)) {
-    // 兼容旧的未结束房间：标量不存在时，只读取开房者在旧快照中的额度。
-    const legacyCreatorPlayer = room.game.players.find((player) => player.accountId === room.creatorAccountId);
-    const legacyCreatorCap = legacyCreatorPlayer ? room.game.custom.settlementCapByPlayerId?.[legacyCreatorPlayer.id] : undefined;
-    const creatorCap = room.game.custom.settlementLoserCap !== undefined
-      ? room.game.custom.settlementLoserCap
-      : legacyCreatorCap;
-    const loserCount = [...new Set(ids)].filter((id) => id !== winner?.accountId).length;
-    const settlement = calculateCustomSettlement(scoringTotal, loserCount, creatorCap);
-    settleAmountPerLoser = settlement.amountPerLoser;
-    grossWinnerPoints = settlement.winnerGrossPoints;
-    customCapScale = settlement.capScale;
-  } else {
-    grossWinnerPoints = winnerGrossPoints(scoringTotal, ids, winner?.accountId);
-  }
-  const settlesPoints = Boolean(winner && !winner.bot && winner.accountId && humanPlayers.length >= 2 && baseBet > 0 && grossWinnerPoints > 0);
-  const rawWinnerTax = !custom && settlesPoints ? baseBet * humanPlayers.length * Math.pow(2, doubleCount) : 0;
-  const taxContext = custom ? { taxRatePercent: -1, taxWinnerPointsThreshold: undefined, winnerPointsBeforeSettlement: 0 } : workerTaxContextForUserId(winner?.accountId);
-  const winnerPointsBeforeSettlement = taxContext.winnerPointsBeforeSettlement;
-  const preTaxPoints = winnerPreTaxPoints(winnerPointsBeforeSettlement, grossWinnerPoints);
-  // 自定义模式联机结算不征税
-  const winnerTax = settlesPoints
-    ? calculateWinnerTax(rawWinnerTax, grossWinnerPoints, taxContext.taxRatePercent, {
-        winnerPointsBeforeSettlement,
-        taxWinnerPointsThreshold: taxContext.taxWinnerPointsThreshold,
-      })
-    : 0;
-  if (room.game.scoring) {
-    room.game.scoring.winnerGrossPoints = grossWinnerPoints;
-    room.game.scoring.settlesPoints = settlesPoints;
-    room.game.scoring.taxRatePercent = taxContext.taxRatePercent;
-    room.game.scoring.taxWinnerPointsThreshold = taxContext.taxWinnerPointsThreshold;
-    room.game.scoring.winnerPreTaxPoints = preTaxPoints;
-    room.game.scoring.winnerTax = winnerTax;
-    if (custom) room.game.scoring.settlementAmountPerLoser = settleAmountPerLoser;
-    if (customCapScale !== undefined) room.game.scoring.customCapScale = customCapScale;
-  }
-  await adminStateMutation(env, "/users/settle", {
-    gameId: room.game.id,
-    accountIds: ids,
-    winnerAccountId: winner?.accountId,
-    amount: settleAmountPerLoser,
-    winnerTax,
-  });
+  const awards = calculateAwards(room.game);
+  if (room.game.scoring) room.game.scoring.awards = awards;
+  await adminStateMutation(env, '/users/settle', {gameId:room.game.id, awards, winnerAccountId:winner?.accountId});
   await hydrateAdminState(env);
   for (const id of ids) room.roomGamesPlayed[id] = (room.roomGamesPlayed[id] ?? 0) + 1;
   if (winner?.accountId) room.roomGamesWon[winner.accountId] = (room.roomGamesWon[winner.accountId] ?? 0) + 1;
@@ -4515,7 +4481,8 @@ function syncWorkerInvitationRemainingUses(invitation: WorkerInvitation): void {
 
 function applyWorkerInvitation(user: StoredUser, invitation: WorkerInvitation): void {
   user.inviteCodeUsed = invitation.code;
-  user.points = invitation.initialPoints;
+  user.points = 0;
+  user.auCents = invitation.initialPoints * 100;
   user.title = invitation.initialTitle;
   user.nicknameColor = invitation.initialNicknameColor;
   const now = Date.now();

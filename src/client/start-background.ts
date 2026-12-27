@@ -103,7 +103,7 @@ function startScreenIonColor(id: CardId): string | undefined {
   return match?.[1];
 }
 
-function startScreenMosaicCards(count: number = START_BG_CARDS_PER_TILE): StartScreenMosaicCard[] {
+export function startScreenMosaicCards(count: number = START_BG_CARDS_PER_TILE): StartScreenMosaicCard[] {
   const deck = Object.keys(CARDS).filter((id) => CARDS[id]);
   const cards: StartScreenMosaicCard[] = [];
   for (let index = 0; index < count; index++) {
@@ -149,7 +149,8 @@ function renderStartScreenBackground(): string {
   // 一个循环走整数个周期：位移是 TILE 的整数倍，因此终点帧与起点帧覆盖的是
   // 同一张图案，animation 循环时不会「弹回开头」，是真正的无限滚动。
   // 走得多一点（1~3 个周期）纯粹是为了让循环点之间隔久一些，也更有变化。
-  const cycles = Math.min(3, Math.max(1, Math.round(Math.max(width, height) / tile)));
+  const mobile = Math.min(width,height) < 768;
+  const cycles = mobile ? 1 : Math.min(3, Math.max(1, Math.round(Math.max(width, height) / tile)));
   const travel = tile * cycles;
   const slideX = dirX * travel;
   const slideY = dirY * travel;
@@ -161,19 +162,16 @@ function renderStartScreenBackground(): string {
   // 铺瓦片范围必须覆盖「视口 ∪ 视口在动画期间平移到的终点」，否则滚到末端时
   // 某条边会露出空白。所有方向都是直线运动，起点到终点这条路径上每个位置都夹在
   // 两个端点的并集里，所以铺「两端的并集」就够，不必铺满整个包围盒。
-  // slide 为负时动画朝坐标轴负方向走，取 [slideTiles, 0] 才落在起点一侧。
-  const baseTileX = Math.ceil(width / tile) + 1;
-  const baseTileY = Math.ceil(height / tile) + 1;
-  const slideTilesX = Math.round(slideX / tile);
-  const slideTilesY = Math.round(slideY / tile);
-  const xFrom = -baseTileX + Math.min(0, slideTilesX);
-  const xTo = baseTileX + Math.max(0, slideTilesX);
-  const yFrom = -baseTileY + Math.min(0, slideTilesY);
-  const yTo = baseTileY + Math.max(0, slideTilesY);
+  // The visible tile interval sweeps in the opposite direction to the layer.
+  const dx = Math.round(slideX / tile), dy = Math.round(slideY / tile);
+  const xFrom = -1 - Math.max(0,dx);
+  const xTo = Math.floor(width / tile) - Math.min(0,dx);
+  const yFrom = -1 - Math.max(0,dy);
+  const yTo = Math.floor(height / tile) - Math.min(0,dy);
   // 瓦片变多时按面积等比减少每瓦片的牌数，保持屏幕上看到的牌面密度恒定，
   // 同时把 DOM 节点数压在合理范围（否则 ±45° 时会铺到上万张）。
   const areaInTiles = Math.max(1, (xTo - xFrom) * (yTo - yFrom));
-  const cardCount = Math.max(
+  const cardCount = mobile ? 6 : Math.max(
     8,
     Math.min(START_BG_CARDS_PER_TILE, Math.round((START_BG_CARDS_PER_TILE * 3) / areaInTiles)),
   );
