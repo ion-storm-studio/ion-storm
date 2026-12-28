@@ -1,8 +1,10 @@
+import { debugChanges } from '../shared/debug-user.js';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createClient, type RedisClientType } from "redis";
+import { newSocial, socialCommand, type Social } from '../shared/community.js';
 import { awardPlayer, balance, trade, wallet, type Economy } from '../shared/economy.js';
 import type { Award } from '../shared/personal-score.js';
 import { buildLeaderboard, type LeaderboardResult } from "../shared/leaderboard.js";
@@ -367,6 +369,7 @@ export interface UserStoreOptions {
 }
 
 export interface UserPatch {
+  debug?: unknown;
   nickname?: string;
   password?: string;
   currentPassword?: string;
@@ -487,6 +490,18 @@ interface SecurityIncident {
 export class UserStore {
   private users: StoredUser[] = [];
   private invitations: InvitationCode[] = [];
+  social = newSocial();
+  async updateSocial(user:StoredUser,command:Record<string,unknown>) {
+    socialCommand(this.social,user,command,id=>!!this.userById(id));
+    await this.save();
+  }
+  searchMembers(q:string) {
+    const key=q.trim().toLowerCase();
+    return this.users.flatMap(u=>{
+      const nickname=u.nickname || this.publicFor(u).nickname;
+      return u.id.toLowerCase()===key || nickname.toLowerCase().includes(key) ? [{id:u.id,nickname}] : [];
+    }).slice(0,30);
+  }
   private activationCodes: ActivationCode[] = [];
   private requests: UserRequest[] = [];
   private requestSeenAtByUserId: Record<string, number> = {};
@@ -838,6 +853,7 @@ export class UserStore {
       "注册使用的邀请码",
       "最后登录时间",
       "积分数",
+      "资产",
       "是否正在被禁用",
       "被禁用截止时间",
       "是否被永久禁用",
@@ -865,6 +881,7 @@ export class UserStore {
         view.inviteCodeUsed ?? "",
         view.lastLoginAt ? formatTime(view.lastLoginAt) : "",
         String(view.points),
+        (view.au??0).toFixed(2)+' mol Pt',
         boolText(view.disabled),
         view.disabledUntil ?? "",
         boolText(view.disabledPermanent),
@@ -893,6 +910,7 @@ export class UserStore {
       throw new Error("请先验证当前密码");
     }
 
+    const debug = debugChanges(actor, target, patch.debug);
     if (patch.nickname !== undefined) {
       if (self && target.nicknameChangeDisabled) throw new Error("该账号已被禁止自行修改昵称，请提交昵称修改工单");
       if (!self && !canManageNickname(actorView, targetView)) throw new Error("没有权限修改该昵称");
@@ -922,8 +940,8 @@ export class UserStore {
     }
 
     if (patch.points !== undefined) {
-      if (!actor.superAdmin) throw new Error("只有超级管理员可以设置积分");
-      if (!Number.isSafeInteger(Math.round(patch.points * 100))) throw Error('Au 数量无效');
+      if (!actor.superAdmin) throw new Error("只有超级管理员可以设置Pt");
+      if (!Number.isSafeInteger(Math.round(patch.points * 100))) throw Error('Pt 数量无效');
       target.auCents = Math.round(patch.points * 100);
     }
 
@@ -1019,6 +1037,8 @@ export class UserStore {
       }
     }
 
+    if (patch.points !== undefined) delete debug.auCents;
+    Object.assign(target, debug);
     target.updatedAt = Date.now();
     await this.save();
     return this.publicFor(target, actor.superAdmin || actor.id === target.id, actor);
@@ -1053,7 +1073,7 @@ export class UserStore {
   }
 
   async shop(user: StoredUser, command: Record<string,unknown>) {
-    const result = trade(user, command, n => randomInt(n));
+    const result = trade(user, command, n => randomInt(n), this.social.shop);
     user.updatedAt = Date.now();
     await this.save();
     return result;
@@ -1088,8 +1108,8 @@ export class UserStore {
     if (targetUserIds.length === 0) throw new Error("请选择用户");
     for (const id of targetUserIds) this.mustUser(id);
     const grants = input.distributionMode === "equal"
-      ? equalPointGrants(targetUserIds, cleanInteger(Number(input.perUserPoints ?? 0), "每个人得到的积分数"))
-      : randomPointGrants(targetUserIds, cleanPositiveInteger(Number(input.totalPoints ?? 0), "发放总积分数"));
+      ? equalPointGrants(targetUserIds, cleanInteger(Number(input.perUserPoints ?? 0), "每个人得到的Pt数"))
+      : randomPointGrants(targetUserIds, cleanPositiveInteger(Number(input.totalPoints ?? 0), "发放总Pt数"));
     const now = Date.now();
     for (const grant of grants) {
       const user = this.mustUser(grant.userId);
@@ -1138,7 +1158,7 @@ export class UserStore {
       if (role === "super-admin") throw new Error("邀请码不能授予超级管理员身份");
       invite.role = role;
     }
-    if (patch.initialPoints !== undefined) invite.initialPoints = cleanInteger(patch.initialPoints, "初始积分");
+    if (patch.initialPoints !== undefined) invite.initialPoints = cleanInteger(patch.initialPoints, "初始Pt");
     if (patch.initialTitle !== undefined) invite.initialTitle = cleanOptional(patch.initialTitle, 24);
     if (patch.initialNicknameColor !== undefined) {
       invite.initialNicknameColor = patch.initialNicknameColor === null ? undefined : validateHexColor(patch.initialNicknameColor);
@@ -1199,13 +1219,13 @@ export class UserStore {
     if (patch.usePolicy !== undefined) activation.usePolicy = validateActivationPolicy(patch.usePolicy);
     if (patch.maxUses !== undefined) activation.maxUses = cleanPositiveInteger(patch.maxUses, "最多使用次数");
     if (patch.distributionMode !== undefined) {
-      if (patch.distributionMode !== "random" && patch.distributionMode !== "equal") throw new Error("积分发放模式无效");
+      if (patch.distributionMode !== "random" && patch.distributionMode !== "equal") throw new Error("Pt发放模式无效");
       activation.distributionMode = patch.distributionMode;
     }
-    if (patch.totalPoints !== undefined) activation.totalPoints = cleanPositiveInteger(patch.totalPoints, "总积分");
+    if (patch.totalPoints !== undefined) activation.totalPoints = cleanPositiveInteger(patch.totalPoints, "总Pt");
     if (patch.windowMs !== undefined) activation.windowMs = patch.windowMs === null ? undefined : cleanPositiveInteger(patch.windowMs, "滚动周期");
     if (patch.expiresAt !== undefined) activation.expiresAt = cleanExpiry(patch.expiresAt);
-    if (patch.points !== undefined) activation.points = cleanInteger(patch.points, "积分");
+    if (patch.points !== undefined) activation.points = cleanInteger(patch.points, "Pt");
     if (patch.requireNonNegativeBalance !== undefined) activation.requireNonNegativeBalance = Boolean(patch.requireNonNegativeBalance);
     if (patch.titleMode !== undefined) activation.titleMode = validateActivationTitleMode(patch.titleMode);
     if (patch.title !== undefined) activation.title = cleanOptional(patch.title, 24);
@@ -1244,9 +1264,9 @@ export class UserStore {
       activation.distributionMode ??= "random";
       activation.totalPoints ??= activation.maxUses;
       if (activation.maxUses > this.users.length) throw new Error(`总兑换次数不能超过注册用户总数 ${this.users.length}`);
-      if (activation.totalPoints < activation.maxUses) throw new Error("总积分必须大于或等于总兑换次数");
+      if (activation.totalPoints < activation.maxUses) throw new Error("总Pt必须大于或等于总兑换次数");
       if (activation.distributionMode === "equal" && activation.totalPoints % activation.maxUses !== 0) {
-        throw new Error("均分模式下总积分必须是总兑换次数的整数倍");
+        throw new Error("均分模式下总Pt必须是总兑换次数的整数倍");
       }
       if (
         existing?.redemptions.length &&
@@ -1254,7 +1274,7 @@ export class UserStore {
           activation.totalPoints !== existing.totalPoints ||
           activation.distributionMode !== existing.distributionMode)
       ) {
-        throw new Error("已有兑换记录的积分发放码不能修改发放规则");
+        throw new Error("已有兑换记录的Pt发放码不能修改发放规则");
       }
       activation.points = 0;
       activation.requireNonNegativeBalance = undefined;
@@ -1305,7 +1325,7 @@ export class UserStore {
     if (activation.expiresAt && Date.parse(activation.expiresAt) <= now) throw new Error("激活码已失效");
     enforceActivationQuota(activation, actor.id, now);
     if (activation.kind !== "point-distribution" && activation.requireNonNegativeBalance && balance(actor) / 100 + activation.points < 0) {
-      throw new Error("兑换后 Au 不能为负数");
+      throw new Error("兑换后 Pt 不能为负数");
     }
     return {
       titleMode: activation.titleMode ?? "default",
@@ -1346,7 +1366,7 @@ export class UserStore {
       : undefined;
     const redeemedPoints = activation.kind === "point-distribution" ? pointDistributionReward(activation) : activation.points;
     const nextPoints = balance(actor) / 100 + redeemedPoints;
-    if (activation.requireNonNegativeBalance && nextPoints < 0) throw new Error("兑换后 Au 不能为负数");
+    if (activation.requireNonNegativeBalance && nextPoints < 0) throw new Error("兑换后 Pt 不能为负数");
     const titleMode = activation.titleMode ?? "default";
     const nextTitle =
       titleMode === "fixed"
@@ -2124,6 +2144,7 @@ export class UserStore {
           version: 1,
           users: this.users,
           invitations: this.invitations,
+          social: this.social,
           activationCodes: this.activationCodes,
           requests: this.requests,
           requestSeenAtByUserId: this.requestSeenAtByUserId,
@@ -2155,6 +2176,7 @@ export class UserStore {
   private applyPayload(payload: {
     users?: StoredUser[];
     invitations?: InvitationCode[];
+    social?: Social;
     activationCodes?: ActivationCode[];
     requests?: UserRequest[];
     requestSeenAtByUserId?: Record<string, number>;
@@ -2169,6 +2191,7 @@ export class UserStore {
     securityIncidents?: SecurityIncident[];
     duelRoomCooldowns?: Record<string, number | number[]>;
   }): void {
+    this.social = payload.social ?? newSocial();
     this.users = (payload.users ?? []).map((user) => ({
       ...user,
       reservedRoomCodes: [...new Set((user.reservedRoomCodes ?? []).filter((code) => typeof code === "string" && /^\d+$/.test(code)))],
@@ -2391,6 +2414,7 @@ function touchesProtectedFields(patch: UserPatch): boolean {
     patch.password !== undefined ||
     patch.title !== undefined ||
     patch.nicknameColor !== undefined ||
+    patch.debug !== undefined ||
     patch.points !== undefined ||
     patch.disabledUntil !== undefined ||
     patch.disabledPermanent !== undefined ||
@@ -2509,12 +2533,12 @@ function cleanPositiveInteger(value: number, label: string): number {
 }
 
 function equalPointGrants(userIds: string[], perUserPoints: number): Array<{ userId: string; points: number }> {
-  if (!Number.isInteger(perUserPoints)) throw new Error("每个人得到的积分数必须是整数");
+  if (!Number.isInteger(perUserPoints)) throw new Error("每个人得到的Pt数必须是整数");
   return userIds.map((userId) => ({ userId, points: perUserPoints }));
 }
 
 function randomPointGrants(userIds: string[], totalPoints: number): Array<{ userId: string; points: number }> {
-  if (!Number.isInteger(totalPoints) || totalPoints < userIds.length) throw new Error("发放总积分数必须为整数，且不得小于发放人数");
+  if (!Number.isInteger(totalPoints) || totalPoints < userIds.length) throw new Error("发放总Pt数必须为整数，且不得小于发放人数");
   let remaining = totalPoints;
   const grants: Array<{ userId: string; points: number }> = [];
   for (let index = 0; index < userIds.length; index += 1) {
@@ -2776,7 +2800,7 @@ function hashMusicBytes(bytes: Uint8Array): { sha1: string; sha256: string } {
 
 function enforceActivationQuota(activation: ActivationCode, userId: string, now: number): void {
   if (activation.kind === "point-distribution") {
-    if (activation.redemptions.some((item) => item.userId === userId)) throw new Error("每个用户只能兑换一次该积分发放码");
+    if (activation.redemptions.some((item) => item.userId === userId)) throw new Error("每个用户只能兑换一次该Pt发放码");
     if (activation.redemptions.length >= activation.maxUses) throw new Error("激活码使用次数已达到上限");
     return;
   }
@@ -2798,7 +2822,7 @@ function pointDistributionReward(activation: ActivationCode): number {
   const distributed = activation.redemptions.reduce((sum, redemption) => sum + (redemption.points ?? 0), 0);
   const remainingPoints = totalPoints - distributed;
   const remainingUses = activation.maxUses - activation.redemptions.length;
-  if (remainingUses <= 0 || remainingPoints <= 0) throw new Error("积分已发放完毕");
+  if (remainingUses <= 0 || remainingPoints <= 0) throw new Error("Pt已发放完毕");
   if (activation.distributionMode === "equal") return totalPoints / activation.maxUses;
   if (remainingUses === 1) return remainingPoints;
   const upper = randomPointRewardUpperBound(remainingPoints, remainingUses);

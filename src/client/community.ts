@@ -1,4 +1,5 @@
-import { catalog, spinCost, wheel, type publicStats } from '../shared/economy.js';
+import { debugging } from './festival.js';
+import { money,type Shop, type publicStats } from '../shared/economy.js';
 import { LABELS } from '../shared/cards.js';
 import { escapeHtml as esc, escapeAttr as attr } from './dom.js';
 import { httpGet, httpPost } from './online.js';
@@ -7,33 +8,35 @@ import type { PublicUser } from './types.js';
 
 type Home = ReturnType<typeof publicStats> & Pick<PublicUser,'nickname'|'nicknameColor'|'subtitle'|'frame'|'rating'>;
 export function avatar(name:string, frame?:string) {
-  return `<span class="account-avatar" data-frame="${attr(frame ?? '')}" aria-hidden="true">${esc(Array.from(name.trim())[0] ?? '?')}</span>`;
+  return `<span class="account-avatar" style="${frame?.match(/^frame_[0-9a-f]{6}$/)?'box-shadow:0 0 0 3px #'+frame.slice(6):''}" data-frame="${attr(frame ?? '')}" aria-hidden="true">${esc(Array.from(name.trim())[0] ?? '?')}</span>`;
 }
 const types = {frame:'头像框',color:'昵称颜色',back:'牌背',title:'称号',cover:'背景图'};
-const money = (n:number) => n.toFixed(2) + ' mol';
-function store(user:PublicUser, tab:string) {
+function store(user:PublicUser, tab:string, {catalog,spinCost,wheel,duplicate}:Shop) {
+  const step=360/wheel.length, total=wheel.reduce((n,w)=>n+w.odds,0);
+  const colors=wheel.map((_,i)=>['#206965','#94314e','#395888','#804420','#4d3874'][i%5]+' '+i*step+'deg '+(i+1)*step+'deg').join(',');
+  const label=(w:Shop['wheel'][number])=>w.amount!==undefined?money(w.amount):esc(w.name);
   const goods = catalog.map(item=>{
     const owned = user.owned?.includes(item.id);
     const custom = item.type === 'title' || item.type === 'cover';
-    const active = item.type === 'color' ? item.color === user.nicknameColor : !custom && user[item.type] === item.id;
-    const preview = item.type === 'frame' ? avatar(user.nickname,item.id) : item.type === 'back' ? `<i class="deck-sample ${item.id}"></i>` :
+    const active = item.type === 'color' ? item.color === user.nicknameColor : (item.type==='back'||item.type==='frame') && user[item.type] === item.id;
+    const preview = item.type === 'frame' ? avatar(user.nickname,item.id) : item.type === 'back' ? `<i class="deck-sample ${item.id}" style="${item.id.startsWith('back_')?'background:linear-gradient(45deg,#16172c,#'+item.id.slice(5)+')':''}"></i>` :
       item.type === 'color' ? `<i class="tone-sample" style="background:${item.color}"></i>` : item.type === 'title' ? 'Aa' : '▧';
-    return `<article><div class="goods-art">${preview}</div><div><small>${types[item.type]}</small><strong>${item.name}</strong></div>
+    return `<article><div class="goods-art">${preview}</div><div><small>${types[item.type]}</small><strong>${esc(item.name)}</strong></div>
       <button class="btn" data-command="${!owned?'buy':custom?'edit':'equip'}" data-id="${item.id}">${!owned?money(item.price):custom?'编辑':active?'卸下':'装备'}</button></article>`;
   }).join('');
   return `<nav>${['商品','幸运转盘','主题套装'].map(name=>`<button class="btn ${tab===name?'primary':''}" data-tab="${name}">${name}</button>`).join('')}</nav>` +
     (tab === '商品' ? `<div class="goods">${goods}</div>` : tab === '主题套装' ?
-      `<div class="pack-list">${Object.entries(packs).map(([id,name])=>`<button class="btn" data-pack-choice="${id}" ${id!=='normal'&&!user.owned?.includes(id)?'disabled':''}>${name} · ${id!=='normal'&&!user.owned?.includes(id)?'未获得':(document.documentElement.dataset.pack??'normal')===id?'已装备':'装备'}</button>`).join('')}</div>` :
-      `<div class="luck"><div class="dial"><div class="wheel">${wheel.map((w,i)=>`<b style="transform:rotate(${i*60}deg) translateY(-86px)">${w.name}</b>`).join('')}</div></div>
-      <div><h3>奖励概率</h3>${wheel.map(w=>`<p>${w.name}<b>${w.odds}%</b></p>`).join('')}<small>商品从未拥有的款式中随机抽取。商品已集齐或主题重复时，折算为 30.00 mol Au。</small>
+      `<div class="pack-list">${Object.entries(packs).map(([id,name])=>`<button class="btn" data-pack-choice="${id}" ${id!=='normal'&&!debugging()&&!user.owned?.includes(id)?'disabled':''}>${name} · ${id!=='normal'&&!debugging()&&!user.owned?.includes(id)?'未获得':(document.documentElement.dataset.pack??'normal')===id?'已装备':'装备'}</button>`).join('')}</div>` :
+      `<div class="luck"><div class="dial"><div class="wheel" style="background:conic-gradient(from ${ -step/2 }deg,${colors})">${wheel.map((w,i)=>`<b style="transform:rotate(${i*step}deg) translateY(-86px)">${label(w)}</b>`).join('')}</div></div>
+      <div><h3>奖励概率</h3>${wheel.map(w=>`<p>${label(w)}<b>${Number((w.odds*100/total).toFixed(4))}%</b></p>`).join('')}<small>商品从未拥有的款式中随机抽取。商品已集齐或主题重复时，折算为 ${money(duplicate)}。</small>
       <button class="btn primary" data-command="spin">抽一次 · ${money(spinCost)}</button></div></div>`);
 }
-function homepage(h:Home, mine:boolean) {
+function homepage(h:Home, mine:boolean,id:string) {
   const best = h.best;
   const favorite = best ? `${esc(LABELS[best.card] ?? (best.card==='WangZha'?'王炸':best.card))} · ${best.plays} 次 · 胜局占比 ${(best.wins/best.plays*100).toFixed(1)}%` : '暂无出牌记录';
   return `<div class="homepage"><section><div class="cover">${h.cover?`<img src="${attr(h.cover)}" alt="主页背景">`:''}</div>
-    <div class="identity"><div class="portrait">${avatar(h.nickname,h.frame)}</div><div><h2 class="nickname-text" style="--nickname-color:${attr(h.nicknameColor)}">${esc(h.nickname)}</h2>${esc(h.subtitle || '玩家')}</div></div>
-    <p>${esc(h.signature || '还没有填写个性签名')}</p>${mine?'<button class="btn" data-command="edit">编辑主页</button>':''}</section>
+    <div class="identity"><div class="portrait">${avatar(h.nickname,h.frame)}</div><div><h2 class="nickname-text" style="--nickname-color:${attr(h.nicknameColor)}">${esc(h.nickname)}</h2>${esc(h.subtitle || '玩家')}<small> · ID: ${esc(id)}</small></div></div>
+    <p>${esc(h.signature || '还没有填写个性签名')}</p>${mine?'<button class="btn" data-command="edit">编辑主页</button>':'<button class="btn" data-command="request">添加好友</button>'}</section>
     <section><h3>战绩 <small>水平分 ${(h.rating??1000).toFixed(2)}</small></h3>
     <table><thead><tr><th>时间</th><th>胜局 / 对局</th><th>胜率</th><th>积分</th></tr></thead><tbody>
     ${h.periods.map((p,i)=>`<tr><td>${['近 7 天','近 30 天','总计'][i]}</td><td>${p.wins} / ${p.games}</td><td>${p.games?(100*p.wins/p.games).toFixed(1)+'%':'–'}</td><td>${p.points.toFixed(2)}</td></tr>`).join('')}</tbody></table>
@@ -61,10 +64,11 @@ export function openCommunity(id:string, initial:PublicUser | undefined, update:
   document.body.append(dialog);
   dialog.onclose=()=>dialog.remove();
   dialog.showModal();
+  let shop:Shop;
   let user=initial, tab='商品', busy=false, home:Home | undefined;
   const mine = () => !!user && id===user.id;
   function show(content:string, message='') {
-    dialog.innerHTML=`<header><h2>${id?'个人主页':'商城'}</h2>${user?`<strong>Au · ${money(user.au ?? 0)}</strong>`:''}<button class="btn" data-command="close" aria-label="关闭">×</button></header>
+    dialog.innerHTML=`<header><h2>${id?'个人主页':'商城'}</h2>${user?`<strong>${money(user.au ?? 0)}</strong>`:''}<button class="btn" data-command="close" aria-label="关闭">×</button></header>
       <output role="status">${esc(message)}</output>${content}`;
     const icon=dialog.querySelector<HTMLElement>('.portrait .account-avatar');
     if (icon) hangLantern(icon);
@@ -72,10 +76,11 @@ export function openCommunity(id:string, initial:PublicUser | undefined, update:
   async function load(message='') {
     if (id) {
       home=await httpGet('/api/home/'+encodeURIComponent(id));
-      show(homepage(home!,mine()),message);
+      show(homepage(home!,mine(),id),message);
     } else {
       if (!user) throw Error('请先登录');
-      show(store(user,tab),message);
+      shop=(await httpGet('/api/board')).shop;
+      show(store(user,tab,shop),message);
     }
   }
   function error(e:unknown){dialog.querySelector('output')!.textContent=e instanceof Error?e.message:'操作失败';}
@@ -86,9 +91,10 @@ export function openCommunity(id:string, initial:PublicUser | undefined, update:
     if (!btn || busy) return;
     const {command,tab:next,id:item,packChoice}=btn.dataset;
     if(command==='close') return dialog.close();
-    if(!user) return;
+    if(!user){error(Error('请先登录'));return;}
     busy=true;
     try {
+      if(command==='request'){await httpPost('/api/lobby',{action:'request',id});btn.textContent='申请已发送';btn.disabled=true;return;}
       if(next){tab=next;return await load();}
       if(packChoice){selectPack(packChoice);applyPack();update(user);return await load();}
       if(command==='edit') {
@@ -100,7 +106,7 @@ export function openCommunity(id:string, initial:PublicUser | undefined, update:
         <button class="btn primary" data-command="profile">保存</button></div>`);
         return;
       }
-      const body:Record<string,unknown>={action:command,id:item};
+      const body:Record<string,unknown>={action:command,id:item,revision:shop?.revision};
       if(command==='profile') {
         dialog.querySelectorAll<HTMLInputElement>('input[name]').forEach(el=>body[el.name]=el.value);
         const image=dialog.querySelector<HTMLInputElement>('input[type=file]')?.files?.[0];
@@ -112,10 +118,10 @@ export function openCommunity(id:string, initial:PublicUser | undefined, update:
       update(user);
       if(command==='spin') {
         const dial=dialog.querySelector<HTMLElement>('.wheel')!;
-        const animation=dial.animate([{rotate:'0deg'},{rotate:`${1440-result.index*60}deg`}],{duration:2300,easing:'cubic-bezier(.15,.7,.1,1)',fill:'forwards'});
+        const animation=dial.animate([{rotate:'0deg'},{rotate:`${1440-result.index*360/shop.wheel.length}deg`}],{duration:2300,easing:'cubic-bezier(.15,.7,.1,1)',fill:'forwards'});
         await animation.finished;
         dialog.querySelector('output')!.textContent='获得：'+result.message;
-        dialog.querySelector('header strong')!.textContent='Au · '+money(user.au??0);
+        dialog.querySelector('header strong')!.textContent=money(user.au??0);
       } else await load(result.message);
     } catch(e) {error(e);} finally {busy=false;}
   };

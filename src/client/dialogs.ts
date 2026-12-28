@@ -1,3 +1,5 @@
+import { debugging } from './festival.js';
+import { catalog } from '../shared/economy.js';
 /**
  * DialogState 弹窗渲染器（S2 拆分，分三批搬入：内联小弹窗 → 用户/权限/额度表单 → 批量发积分与编辑房间）。
  *
@@ -339,8 +341,7 @@ function winMusicControlAccess(user: PublicUser, self?: PublicUser): { canManage
  * 「编辑用户」弹窗（设置 → 用户管理 → 某一行的「编辑」）。这是管理员工具，只管别人的管理属性：
  * 昵称颜色 / 积分 / 最高征税比例 / 头衔 / 高级 AI / 用户权限 / 自定义模式额度 / 禁止自改昵称 / 身份。
  *
- * 昵称、用户名、新密码这三个「个人资料」字段刻意不在这里出现（它们只在 renderProfileDialog 里）：
- * 两个弹窗字段集不重叠，管理员从这个弹窗保存时不可能改到别人的昵称或密码。
+ * 调试模式允许超管修改昵称和战绩，用户名及密码不在此窗口编辑。
  * 保存共用 saveUserFromDialog，它按「元素在不在」取字段，不存在的字段不会进 patch。
  */
 export function renderEditUserDialog(state: Extract<DialogState, { kind: "edit-user" }>): string {
@@ -357,8 +358,14 @@ export function renderEditUserDialog(state: Extract<DialogState, { kind: "edit-u
         ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
         <p class="muted">正在编辑：<strong class="nickname-text" style="--nickname-color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong> <span class="username-text">@${escapeHtml(user.username)}</span></p>
         <div class="setup-grid modal-grid">
+          ${self?.superAdmin && debugging() ? `
+          <div class="field"><label for="editNickname">昵称</label><input id="editNickname" maxlength="24" value="${escapeAttr(user.nickname)}"></div>
+          ${([['points','排行榜积分',user.points],['rating','水平分',user.rating??1000],['gamesPlayed','总局数',user.gamesPlayed],['gamesWon','胜局数',user.gamesWon]] as const).map(([field,label,n])=>`<div class="field"><label for="debug-${field}">${label}</label><input id="debug-${field}" type="number" required ${field==='rating'?'':'min="0"'} step="${field.startsWith('games')?1:0.01}" value="${Number(n.toFixed(2))}"></div>`).join('')}
+          <fieldset style="grid-column:1/-1;min-width:0;border:1px solid var(--ui-border);border-radius:6px;display:flex;flex-wrap:wrap;gap:12px"><legend>调试 · 已拥有的装扮和套装</legend>
+          ${[...catalog,{id:'spring',name:'春节'},{id:'midnight',name:'跨年'}].map(item=>`<label><input style="width:auto;min-height:0" type="checkbox" data-debug-item="${item.id}" ${user.owned?.includes(item.id)?'checked':''}> ${item.name}</label>`).join('')}
+          </fieldset>` : ''}
           <div class="field"><label>昵称颜色</label><input id="editNicknameColor" maxlength="7" value="${escapeAttr(user.nicknameColor)}" ${self?.superAdmin ? "" : "disabled"} /></div>
-          <div class="field"><label>Au</label><input id="editPoints" type="number" step="0.01" value="${(user.au??0).toFixed(2)}" ${self?.superAdmin ? "" : "disabled"} /></div>
+          <div class="field"><label>余额（mol Pt）</label><input id="editPoints" type="number" step="0.01" value="${(user.au??0).toFixed(2)}" ${self?.superAdmin ? "" : "disabled"} /></div>
           <div class="field"><label>头衔</label><input id="editTitle" maxlength="24" value="${escapeAttr(user.title ?? "")}" ${self?.superAdmin ? "" : "disabled"} /></div>
           ${self?.superAdmin ? renderEditAdvancedAiFields(user) : ""}
           ${self?.superAdmin
@@ -663,15 +670,15 @@ export function renderBulkGrantPointsDialog(state: Extract<DialogState, { kind: 
   return `
     <div class="modal-backdrop">
       <section class="modal panel edit-dialog bulk-grant-dialog">
-        <div class="modal-head"><h2>一键发放Au</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
-        <p class="dialog-subtitle">玩家总Au数：${usersTotalPoints(managedUsers)}</p>
+        <div class="modal-head"><h2>一键发放Pt</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
+        <p class="dialog-subtitle">玩家总Pt数：${Number(usersTotalPoints(managedUsers)).toFixed(2)} mol Pt</p>
         ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
         <div class="bulk-grant-toolbar"><label class="bulk-select-all"><input id="bulkSelectAll" type="checkbox" ${selectedCount === users.length && users.length ? "checked" : ""}/> 全选</label><span class="muted">已选择 ${selectedCount} 人</span></div>
-        <div class="user-table-wrap bulk-user-select-table"><table class="user-table bulk-grant-user-table"><thead><tr><th class="select-col">选择</th><th class="numeric-col">今日对局Au变化</th><th>昵称</th><th>用户名</th><th class="numeric-col">Au</th></tr></thead><tbody>${users.map((user) => `<tr><td class="select-col"><input type="checkbox" data-bulk-user="${escapeAttr(user.id)}" ${selected.has(user.id) ? "checked" : ""}/></td><td class="numeric-col ${pointDeltaClass(user.todayGamePointsDelta ?? 0)}">${formatSignedInteger(user.todayGamePointsDelta ?? 0)}</td><td title="${escapeAttr(user.nickname)}"><strong class="nickname-text" style="--nickname-color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong></td><td title="${escapeAttr(user.username)}"><span class="username-text">@${escapeHtml(user.username)}</span></td><td class="numeric-col">${(user.au??0).toFixed(2)}</td></tr>`).join("")}</tbody></table></div>
+        <div class="user-table-wrap bulk-user-select-table"><table class="user-table bulk-grant-user-table"><thead><tr><th class="select-col">选择</th><th class="numeric-col">今日对局Pt变化</th><th>昵称</th><th>用户名</th><th class="numeric-col">Pt</th></tr></thead><tbody>${users.map((user) => `<tr><td class="select-col"><input type="checkbox" data-bulk-user="${escapeAttr(user.id)}" ${selected.has(user.id) ? "checked" : ""}/></td><td class="numeric-col ${pointDeltaClass(user.todayGamePointsDelta ?? 0)}">${(user.todayGamePointsDelta ?? 0).toFixed(2)} mol Pt</td><td title="${escapeAttr(user.nickname)}"><strong class="nickname-text" style="--nickname-color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong></td><td title="${escapeAttr(user.username)}"><span class="username-text">@${escapeHtml(user.username)}</span></td><td class="numeric-col">${(user.au??0).toFixed(2)} mol Pt</td></tr>`).join("")}</tbody></table></div>
         <div class="bulk-grant-controls">
           <div class="field"><label>发放模式</label><select id="bulkGrantMode"><option value="random" ${mode === "random" ? "selected" : ""}>瓜分</option><option value="equal" ${mode === "equal" ? "selected" : ""}>均分</option></select></div>
-          <div id="bulkGrantRandomField" class="field ${mode === "random" ? "" : "is-hidden"}"><label>发放总Au数</label><input id="bulkGrantTotalPoints" type="number" step="1" value="${Number.isFinite(totalPoints) && totalPoints ? totalPoints : ""}" /><small id="bulkGrantAverageHint" class="calculated-hint">人均获得：${selectedCount ? formatAverage(totalPoints / selectedCount) : 0}</small></div>
-          <div id="bulkGrantEqualField" class="field ${mode === "equal" ? "" : "is-hidden"}"><label>每个人得到的Au数</label><input id="bulkGrantPerUserPoints" type="number" step="1" value="${Number.isFinite(perUserPoints) && perUserPoints ? perUserPoints : ""}" /><small id="bulkGrantTotalHint" class="calculated-hint">总发放Au数：${selectedCount * (Number.isFinite(perUserPoints) ? perUserPoints : 0)}</small></div>
+          <div id="bulkGrantRandomField" class="field ${mode === "random" ? "" : "is-hidden"}"><label>发放总Pt数</label><input id="bulkGrantTotalPoints" type="number" step="1" value="${Number.isFinite(totalPoints) && totalPoints ? totalPoints : ""}" /><small id="bulkGrantAverageHint" class="calculated-hint">人均获得：${Number(selectedCount ? formatAverage(totalPoints / selectedCount) : 0).toFixed(2)} mol Pt</small></div>
+          <div id="bulkGrantEqualField" class="field ${mode === "equal" ? "" : "is-hidden"}"><label>每个人得到的Pt数</label><input id="bulkGrantPerUserPoints" type="number" step="1" value="${Number.isFinite(perUserPoints) && perUserPoints ? perUserPoints : ""}" /><small id="bulkGrantTotalHint" class="calculated-hint">总发放Pt数：${Number(selectedCount * (Number.isFinite(perUserPoints) ? perUserPoints : 0)).toFixed(2)} mol Pt</small></div>
           <button class="btn primary bulk-grant-submit" data-act="submit-bulk-grant-points">发放</button>
         </div>
       </section>

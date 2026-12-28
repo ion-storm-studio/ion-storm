@@ -13,6 +13,8 @@
  *   - userPageError / managedUsers / ticketPageError / requests / themeColor
  * 不 import app.ts 的任何运行时值（import type 是擦除的，允许）。
  */
+import { debugging, setDebugOwner, previewTime, setPreviewTime, simulated } from './festival.js';
+import { lunarMidnight } from './festival-time.js';
 import { audio } from "./audio.js";
 import { android, configureServer, endpoint } from './mobile.js';
 import { applyPack, gameMusic, pack, packs, selectPack, toggleMusic } from './festival.js';
@@ -65,7 +67,26 @@ function toggleLocalSetting(name: string): void {
     catch { input.setCustomValidity('请填写 HTTPS 服务器根地址'); input.reportValidity(); input.setCustomValidity(''); }
     return;
   }
-  if (name.startsWith('pack:')) {
+  const user = getBridge().currentUser();
+  if (name === 'debug') {
+    if (!user?.superAdmin) return;
+    setDebugOwner(debugging() ? '' : user.id);
+  } else if (name.startsWith('clock:')) {
+    if (!user?.superAdmin || !debugging()) return;
+    const input = document.querySelector<HTMLInputElement>('#debugClock')!;
+    if (name === 'clock:reset') setPreviewTime();
+    else {
+      if (!input.reportValidity()) return;
+      const year = Number(input.value.slice(0,4));
+      const time = name === 'clock:new' ? Date.UTC(year + 1,0,1,-8) - 10000 :
+        name === 'clock:eve' ? lunarMidnight(year) - 10000 :
+        name === 'clock:rain' ? lunarMidnight(year) - 4 * 86400000 : Date.parse(input.value + '+08:00');
+      if (!Number.isFinite(time)) return;
+      setPreviewTime(time);
+    }
+    input.value = new Date(previewTime()+28800000).toISOString().slice(0,19);
+  } else if (name.startsWith('pack:')) {
+    if (name !== 'pack:normal' && !debugging() && !user?.owned?.includes(name.slice(5))) return;
     selectPack(name.slice(5));
     applyPack();
   } else if (name === 'festival-music') {
@@ -97,10 +118,16 @@ function renderGeneralSettingsPane(): string {
   return `
     <div class="settings-group">
       ${android ? `<div class="settings-row"><div class="settings-row-text"><strong>联机服务器</strong><span>仅连接信任的服务器，切换地址后需要重新登录。</span></div><input type="url" id="serverOrigin" placeholder="https://" value="${escapeAttr(endpoint)}"><button class="btn" data-setting-toggle="server">保存</button></div>` : ''}
+      ${getBridge().currentUser()?.superAdmin ? `<div class="settings-row"><div class="settings-row-text"><strong>调试模式</strong><span>主题预览和模拟时间仅在本页生效，用户管理中保存的修改会写入服务器。</span></div>
+        <button class="btn ${debugging()?'primary':''}" aria-pressed="${debugging()}" data-setting-toggle="debug">${debugging()?'关闭调试':'开启调试'}</button></div>` : ''}
+      ${debugging() ? `<div class="settings-row" style="flex-wrap:wrap"><div class="settings-row-text"><strong>节日时间 · 北京时间</strong><span>${simulated()?'模拟中，时间正常流逝':'使用真实时间'}</span></div>
+        <div class="style-picker" style="flex-wrap:wrap"><input id="debugClock" aria-label="模拟北京时间" type="datetime-local" required step="1" min="2025-01-01T00:00" max="2098-12-31T23:59:59" value="${new Date(previewTime()+28800000).toISOString().slice(0,19)}">
+        <button class="btn primary" data-setting-toggle="clock:apply">应用</button><button class="btn" data-setting-toggle="clock:reset">恢复真实时间</button>
+        <button class="btn" data-setting-toggle="clock:new">跨年前 10 秒</button><button class="btn" data-setting-toggle="clock:rain">春节红包雨</button><button class="btn" data-setting-toggle="clock:eve">春节前 10 秒</button></div></div>` : ''}
       <div class="settings-row">
         <strong>主题套装</strong>
         <div class="style-picker" role="group" aria-label="主题套装">
-          ${Object.entries(packs).map(([id,label]) => `<button class="btn ${pack === id ? 'primary' : ''}" ${id !== 'normal' && !getBridge().currentUser()?.owned?.includes(id) ? 'disabled title="通过商城转盘获得"' : ''} data-setting-toggle="pack:${id}" aria-pressed="${pack === id}">${label}</button>`).join('')}
+          ${Object.entries(packs).map(([id,label]) => `<button class="btn ${pack === id ? 'primary' : ''}" ${id !== 'normal' && !debugging() && !getBridge().currentUser()?.owned?.includes(id) ? 'disabled title="通过商城转盘获得"' : ''} data-setting-toggle="pack:${id}" aria-pressed="${pack === id}">${label}</button>`).join('')}
         </div>
       </div>
       ${pack === 'spring' ? `<div class="settings-row"><strong>局内音乐《恭喜发财》</strong>
@@ -152,7 +179,8 @@ function renderUsersPane(): string {
   const toolbar = superAdmin
     ? `<div class="settings-toolbar">
           <button class="btn" data-act="download-users-csv">下载 CSV</button>
-          <button class="btn" data-act="go-invite">邀请码</button>
+          <button class="btn" data-act="go-invite">邀请码管理</button>
+          <button class="btn" data-act="manage-content">商城、转盘与公告</button>
           <button class="btn" data-act="go-activation">激活码</button>
           <button class="btn" data-act="edit-permissions">权限</button>
           <button class="btn" data-act="edit-custom-presets">自定义模式</button>
@@ -167,7 +195,7 @@ function renderUsersPane(): string {
           <table class="user-table user-management-table">
             <thead>
               <tr>
-                <th>昵称</th><th>用户名</th><th>总局</th><th>胜局</th><th>今日</th><th>积分</th><th>注册使用的邀请码</th><th>账号状态</th><th>身份</th><th>颜色</th><th class="management-expiry-column">到期</th><th>最后登录</th><th>操作</th>
+                <th>昵称</th><th>用户名</th><th>总局</th><th>胜局</th><th>今日</th><th>积分</th><th>资产</th><th>注册使用的邀请码</th><th>账号状态</th><th>身份</th><th>颜色</th><th class="management-expiry-column">到期</th><th>最后登录</th><th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -193,7 +221,7 @@ function renderUserRow(user: PublicUser, self?: PublicUser): string {
       <td>${user.gamesPlayed}</td>
       <td>${user.gamesWon}</td>
       <td>${user.todayGamesWon}/${user.todayGamesPlayed}</td>
-      <td>${user.points}</td>
+      <td>${user.points}</td><td>${(user.au??0).toFixed(2)} mol Pt</td>
       <td>${escapeHtml(user.inviteCodeUsed ?? "")}</td>
       <td>${user.disabled ? "账号已禁用" : user.hiddenFromLeaderboard ? "仅排行榜隐藏" : "正常"}${user.disabledPermanent || user.leaderboardHiddenPermanent ? " / 永久" : ""}${user.hideFromLeaderboardWhileDisabled && user.disabled ? " / 同步移出排行榜" : ""}${user.nicknameChangeDisabled ? " / 禁止自改昵称" : ""}</td>
       <td>${escapeHtml(roleLabel(user.role))}${user.subtitle ? ` / ${escapeHtml(user.subtitle)}` : ""}</td>

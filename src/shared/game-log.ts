@@ -32,7 +32,7 @@ export function buildGameLogCsv(game: AnyGameState, roomCode = ""): string {
     "剩余卡牌",
     "溶液区",
     "生成物区",
-    ...(includePointColumns ? ['反应分','功能牌分','炸次数','最终积分','Au (mol)','水平变化'] : []),
+    ...(includePointColumns ? ['反应分','功能牌分','炸次数','最终积分','Pt (mol)','水平变化'] : []),
     "剩余出牌数",
     "等待时间(毫秒)",
     "当前玩家",
@@ -79,7 +79,7 @@ function personalColumns(game:AnyGameState, event:GameEventLogEntry) {
   const award = game.scoring?.awards?.find(a=>a.id===event.playerId);
   const stats = event.playerId && event.snapshot?.scoring?.individual?.[event.playerId];
   const final = award?.points.toFixed(2) ?? '';
-  return [stats ? String(stats.reactions):'',stats ? String(stats.functions):'',stats ? String(stats.bombs):'',final,final,award?.delta.toFixed(2)??''];
+  return [stats ? String(stats.reactions):'',stats ? String(stats.functions):'',stats ? String(stats.bombs):'',final,final?final+' mol Pt':'',award?.delta.toFixed(2)??''];
 }
 
 export function gameLogFileName(game: AnyGameState, roomCode = ""): string {

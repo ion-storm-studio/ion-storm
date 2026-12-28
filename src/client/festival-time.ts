@@ -12,7 +12,7 @@ const lunarYears = [
   2630,4530,3429,2430,4129,3029,4929,3829,2729,4629,3630,2529,4330,3230,2130,
 ];
 
-function lunarMidnight(year: number) {
+export function lunarMidnight(year: number) {
   return Date.UTC(year, 0, Math.floor(lunarYears[year - 2025] / 100)) - CST;
 }
 
@@ -24,11 +24,7 @@ export function festivalTime(now: number, spring = false) {
   const clock = [Math.floor(seconds / 86400), Math.floor(seconds / 3600) % 24,
     Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2, '0'));
   const entry = lunarYears[year - 2025];
-  const start = newYear - (entry % 100 - 21) * DAY;
-  const end = newYear + 14 * DAY;
-  return {
-    clock,
-    thaw: now >= start && now < end ? Math.min(1, (now - start) / (newYear - start)) : null,
-    volume: now >= newYear - DAY && now < end ? Math.min(1, 1 + (now - newYear) / DAY) : null,
-  };
+
+  const start = newYear - (entry % 100 - 22) * DAY;
+  return {clock, rain: now >= start && now < newYear + 15 * DAY};
 }

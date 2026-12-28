@@ -1,3 +1,6 @@
+import {listing,lobbyView,roomCommand,admit,makeGate,type Gate,type Listing} from '../src/shared/lobby.js';
+import {newSocial,socialCommand,publicNotices,type Social} from '../src/shared/community.js';
+import { debugChanges } from '../src/shared/debug-user.js';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { AUTOMATED_ACTION_DELAY_MS, OPENING_EXCHANGE_MS, autoplay, finishOpeningExchange, maxInitialHandSize } from "../src/shared/engine.js";
 import { ensureBankerPlayerId, nextBankerPlayerId } from "../src/shared/banker.js";
@@ -267,6 +270,8 @@ type WorkerSecurityIncident = {
 };
 
 type AdminStatePayload = {
+  social:Social;
+  directory:Record<string,{row:Listing;until:number}>;
   users: StoredUser[];
   invitations: WorkerInvitation[];
   activationCodes: WorkerActivation[];
@@ -298,6 +303,7 @@ type WorkerCustomRulesPreset = {
 };
 
 interface Room {
+  gate?:Gate;
   code: RoomCode;
   codeKind?: "custom" | "reserved";
   revision?: number;
@@ -574,9 +580,9 @@ export class AccountState {
     }
     if (url.pathname === "/users/points/bulk") {
       const actor = payload.users.find((item) => item.id === String(body.actorUserId ?? ""));
-      if (!actor?.superAdmin) throw new Error("只有超级管理员可以一键发放积分");
+      if (!actor?.superAdmin) throw new Error("只有超级管理员可以一键发放Pt");
       const targetUserIds = [...new Set(((body.targetUserIds as string[] | undefined) ?? []).map(String).filter(Boolean))];
-      if (!targetUserIds.length) throw new Error("请选择要发放积分的用户");
+      if (!targetUserIds.length) throw new Error("请选择要发放Pt的用户");
       const targets = targetUserIds.map((id) => payload.users.find((user) => user.id === id));
       if (targets.some((user) => !user)) throw new Error("部分用户不存在");
       const grants = body.distributionMode === "equal"
@@ -602,10 +608,25 @@ export class AccountState {
       await this.state.storage.put("state", payload);
       return json({ ok: true });
     }
+    if(url.pathname==='/directory') {
+      const code=String(body.code);
+      for(const [key,v] of Object.entries(payload.directory)) if(v.until<=Date.now()) delete payload.directory[key];
+      if(body.row) payload.directory[code]={row:body.row as Listing,until:Date.now()+ROOM_TTL_SECONDS*1000};
+      else delete payload.directory[code];
+      await this.state.storage.put('state',payload);
+      return json({ok:true});
+    }
+    if(url.pathname==='/social') {
+      const user=payload.users.find(u=>u.id===body.actorUserId);
+      if(!user) throw Error('请先登录');
+      socialCommand(payload.social,user,body,id=>payload.users.some(u=>u.id===id));
+      await this.state.storage.put('state',payload);
+      return json({ok:true});
+    }
     if (url.pathname === '/users/shop') {
       const user = payload.users.find(u => u.id === body.actorUserId);
       if (!user) throw Error('请先登录');
-      const result = trade(user,body,unbiasedWorkerRandom);
+      const result = trade(user,body,unbiasedWorkerRandom,payload.social.shop);
       user.updatedAt = Date.now();
       await this.state.storage.put('state',payload);
       return json(result);
@@ -922,7 +943,7 @@ export class AccountState {
       if (isStoredUserDisabled(user, now)) throw new Error("账号禁用期间不能兑换激活码");
       ensureWorkerRedemptionReservedRoomCodeAllowance(user);
       if (activation.kind !== "point-distribution" && activation.requireNonNegativeBalance && balance(user) / 100 + activation.points < 0) {
-        throw new Error("兑换后 Au 不能为负数");
+        throw new Error("兑换后 Pt 不能为负数");
       }
       return json({
         titleMode: activation.titleMode ?? "default",
@@ -946,7 +967,7 @@ export class AccountState {
         : undefined;
       const redeemedPoints = activation.kind === "point-distribution" ? workerPointDistributionReward(activation) : activation.points;
       const nextPoints = balance(user) / 100 + redeemedPoints;
-      if (activation.requireNonNegativeBalance && nextPoints < 0) throw new Error("兑换后 Au 不能为负数");
+      if (activation.requireNonNegativeBalance && nextPoints < 0) throw new Error("兑换后 Pt 不能为负数");
       const titleMode = activation.titleMode ?? "default";
       const nextTitle =
         titleMode === "fixed"
@@ -1541,6 +1562,7 @@ export class RoomState {
       }
       room = {
         code,
+        gate:await makeGate(body),
         codeKind: requestedRoomCode.mode,
         players: [],
         capacity: duelMode ? 2 : requestedCapacity,
@@ -1577,9 +1599,15 @@ export class RoomState {
     }
 
     mustLogin(actor);
+    if(operation==='lobby') {
+      roomCommand(room,memory.adminState.social,actor!.id,body);
+      await this.persist(room);
+      return json({ok:true});
+    }
     if (operation === "join") {
       if (publicUser(this.env, actor!).disabled) throw new Error("该用户已被禁用，请联系管理员或超级管理员");
-      const player = joinRoom(room, this.env, actor!, typeof body.playerId === "string" ? body.playerId : undefined);
+      if(!await admit(room,actor!.id,body)) {await this.persist(room);return json({pending:true});}
+      const player = joinRoom(room, this.env, actor!, typeof body.playerId === "string" ? body.playerId : undefined,true);
       await this.persist(room);
       return json({ playerId: player.id, ...roomPayload(room, player.id) });
     }
@@ -1725,7 +1753,9 @@ export class RoomState {
     if (room.customRules !== undefined) await this.state.storage.put("customRules", room.customRules);
     const { customRules: _rules, ...light } = room;
     await this.state.storage.put("room", light as Room);
+    await updateDirectory(this.env,room);
   }
+
 
   /**
    * 解散房间：先给在线玩家推「已解散」（带原因），再把房间从 DO storage 和旧 KV 里彻底删掉。
@@ -1771,6 +1801,31 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   const token = tokenFromRequest(request);
   const actor = token ? await userForToken(env, token) : undefined;
 
+  if(url.pathname==='/api/board'&&method==='GET') return json({notices:publicNotices(memory.adminState.social,actor?.id),shop:memory.adminState.social.shop});
+  if(url.pathname==='/api/lobby') {
+    mustLogin(actor);
+    if(publicUser(env,actor).disabled) throw Error('账号已禁用');
+    if(method==='GET') {
+      const q=url.searchParams.get('q')?.trim().toLowerCase();
+      const member=(u:StoredUser)=>({id:u.id,nickname:profileFor(env,u).nickname||profileFor(env,u).username});
+      const {directory,users,social}=memory.adminState;
+      if(q) return json({matches:users.map(member).filter(u=>u.id.toLowerCase()===q||u.nickname.toLowerCase().includes(q)).slice(0,30)});
+      const view=lobbyView(social,actor.id,Object.values(directory).filter(v=>v.until>Date.now()).map(v=>v.row),id=>{
+        const u=users.find(u=>u.id===id);if(u) return member(u);
+      });
+      return json(url.searchParams.has('alerts')?{alerts:view.alerts}:view);
+    }
+    if(method==='POST'&&body) {
+      if(!body.code) return json(await adminStateMutation(env,'/social',{...body,actorUserId:actor.id}));
+      const code=String(body.code);
+      if(!/^\d+$/.test(code)) throw Error('房间号无效');
+      if(env.ION_ROOM_STATE) return durableRoomRequest(env,code,'lobby',actor.id,body);
+      const room=await mustRoom(env,code);
+      roomCommand(room,memory.adminState.social,actor.id,body);
+      await saveRoom(env,room);
+      return json({ok:true});
+    }
+  }
   if (url.pathname === "/api/auth/register" && method === "POST") {
     enforceWorkerRegistrationRateLimit(request);
     if (actor) {
@@ -1866,7 +1921,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
   if (url.pathname === "/api/users/points/bulk" && method === "POST") {
     mustLogin(actor);
-    if (!actor!.superAdmin) throw new Error("只有超级管理员可以一键发放积分");
+    if (!actor!.superAdmin) throw new Error("只有超级管理员可以一键发放Pt");
     const result = await adminStateMutation(env, "/users/points/bulk", { ...(body ?? {}), actorUserId: actor!.id });
     await hydrateAdminState(env);
     return json(result);
@@ -2299,6 +2354,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const requestedRoomCode = resolveRequestedRoomCode(memory.adminState, actor!, body?.roomCodeMode, body?.roomCode);
     if (env.ION_ROOM_STATE) {
       return await createDurableRoom(env, actor!.id, {
+        password:body?.password,listed:body?.listed,approval:body?.approval,
         capacity,
         baseBet,
         duelMode,
@@ -2329,6 +2385,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       }
     }
     const room = await createRoom(env, capacity, actor!.id, requestedRoomCode.code);
+    room.gate=await makeGate(body??{});
     room.codeKind = requestedRoomCode.mode;
     room.baseBet = baseBet;
     room.rulesetMode = rulesetMode;
@@ -2395,7 +2452,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (action === "join" && method === "POST") {
     mustLogin(actor);
     if (publicUser(env, actor!).disabled) throw new Error("该用户已被禁用，请联系管理员或超级管理员");
-    const player = joinRoom(room, env, actor!, typeof body?.playerId === "string" ? body.playerId : undefined);
+    if(!await admit(room,actor!.id,body??{})) {await saveRoom(env,room);return json({pending:true});}
+    const player = joinRoom(room, env, actor!, typeof body?.playerId === "string" ? body.playerId : undefined,true);
     await saveRoom(env, room);
     return json({ playerId: player.id, ...roomPayload(room, player.id) });
   }
@@ -2662,6 +2720,7 @@ async function updateUser(env: Env, actor: StoredUser, targetId: string, patch: 
   if (touchesProtectedFields(patch) && !verifyPassword(String(patch.currentPassword ?? ""), actor.passwordHash)) {
     throw new Error("请先验证当前密码");
   }
+  const debug = debugChanges(actor, target, patch.debug);
   if (patch.nickname !== undefined) {
     if (self && target.nicknameChangeDisabled) throw new Error("该账号已被禁止自行修改昵称，请提交昵称修改工单");
     if (!self && !canManageNickname(actorView, targetView)) throw new Error("没有权限修改该昵称");
@@ -2682,9 +2741,9 @@ async function updateUser(env: Env, actor: StoredUser, targetId: string, patch: 
     target.nicknameColor = patch.nicknameColor === null ? undefined : validateHexColor(String(patch.nicknameColor));
   }
   if (patch.points !== undefined) {
-    if (!actor.superAdmin) throw new Error("只有超级管理员可以设置积分");
+    if (!actor.superAdmin) throw new Error("只有超级管理员可以设置Pt");
     const n = Math.round(Number(patch.points)*100);
-    if (!Number.isSafeInteger(n)) throw Error('Au 数量无效');
+    if (!Number.isSafeInteger(n)) throw Error('Pt 数量无效');
     target.auCents = n;
   }
   if (patch.taxRatePercent !== undefined) {
@@ -2778,6 +2837,8 @@ async function updateUser(env: Env, actor: StoredUser, targetId: string, patch: 
       if (target.advancedAiPermanent) target.advancedAiExpiresAt = undefined;
     }
   }
+  if (patch.points !== undefined) delete debug.auCents;
+  Object.assign(target, debug);
   target.updatedAt = Date.now();
   await saveUser(
     env,
@@ -2913,6 +2974,7 @@ function exportUsersCsv(env: Env, users: StoredUser[]): string {
     "注册使用的邀请码",
     "最后登录时间",
     "积分数",
+    "资产",
     "是否正在被禁用",
     "被禁用截止时间",
     "是否被永久禁用",
@@ -2940,6 +3002,7 @@ function exportUsersCsv(env: Env, users: StoredUser[]): string {
       view.inviteCodeUsed ?? "",
       view.lastLoginAt ? new Date(view.lastLoginAt).toISOString() : "",
       String(view.points),
+      (view.au??0).toFixed(2)+' mol Pt',
       boolText(view.disabled),
       view.disabledUntil ?? "",
       boolText(view.disabledPermanent),
@@ -2978,6 +3041,7 @@ async function createDurableRoom(
   actorId: string,
   options: {
     capacity: number;
+    password?:unknown;listed?:unknown;approval?:unknown;
     baseBet: number;
     duelMode?: boolean;
     initialHandSize?: number;
@@ -3086,18 +3150,27 @@ async function mustRoom(env: Env, code: string): Promise<Room> {
   return room;
 }
 
+async function updateDirectory(env:Env,room:Room) {
+  const row=listing(room);
+  const prior=memory.adminState.directory[room.code];
+  if(!row&&!prior) return;
+  if(prior&&prior.until>Date.now()+ROOM_TTL_SECONDS*500&&JSON.stringify(row)===JSON.stringify(prior.row)) return;
+  await adminStateMutation(env,'/directory',{code:room.code,row});
+}
 async function saveRoom(env: Env, room: Room): Promise<void> {
   room.lastActiveAt = Date.now();
   if (env.ION_ROOMS) await env.ION_ROOMS.put(`room:${room.code}`, JSON.stringify(room), { expirationTtl: ROOM_TTL_SECONDS });
   else memory.rooms.set(room.code, room);
+  await updateDirectory(env,room);
 }
 
 async function deleteRoom(env: Env, code: string): Promise<void> {
   if (env.ION_ROOMS) await env.ION_ROOMS.delete(`room:${code}`);
   else memory.rooms.delete(code);
+  await adminStateMutation(env,'/directory',{code});
 }
 
-function joinRoom(room: Room, env: Env, actor: StoredUser, playerId?: string): PlayerState {
+function joinRoom(room: Room, env: Env, actor: StoredUser, playerId?: string, admitted=false): PlayerState {
   const profile = profileFor(env, actor);
   const existing = room.players.find((p) => p.accountId === actor.id && !p.bot) ?? (playerId ? room.players.find((p) => p.id === playerId && !p.bot && p.accountId === actor.id) : undefined);
   if (existing) {
@@ -3110,6 +3183,7 @@ function joinRoom(room: Room, env: Env, actor: StoredUser, playerId?: string): P
   }
   if (room.game && room.game.status !== "ended") throw new Error("对局已经开始，只有同席位玩家可以恢复席位");
   if (room.players.length >= roomCapacity(room)) throw new Error("房间已达到预定人数");
+  if(room.gate&&!admitted&&actor.id!==room.creatorAccountId) throw Error('请先通过大厅加入房间');
   room.creatorAccountId ||= actor.id;
   const player: PlayerState = {
     id: uid("p"),
@@ -3426,6 +3500,7 @@ async function advanceRoomIfNeeded(env: Env, room: Room): Promise<boolean> {
 function workerTaxContextForUserId(userId?: string): { taxRatePercent: number; taxWinnerPointsThreshold?: number; winnerPointsBeforeSettlement: number } {
   const user = userId ? memory.adminState.users.find((item) => item.id === userId) : undefined;
   return {
+
     taxRatePercent: normalizeTaxRatePercent(user?.taxRatePercent, memory.adminState.taxRatePercent),
     taxWinnerPointsThreshold: memory.adminState.taxWinnerPointsThreshold,
     winnerPointsBeforeSettlement: user?.points ?? 0,
@@ -3903,6 +3978,7 @@ function touchesProtectedFields(patch: Record<string, unknown>): boolean {
     patch.password !== undefined ||
     patch.title !== undefined ||
     patch.nicknameColor !== undefined ||
+    patch.debug !== undefined ||
     patch.points !== undefined ||
     patch.disabledUntil !== undefined ||
     patch.disabledPermanent !== undefined ||
@@ -4196,6 +4272,7 @@ const DUEL_LIMIT_PERIOD_MS: Record<Exclude<DuelLimitPeriod, "none" | "unlimited"
 
 function defaultAdminState(): AdminStatePayload {
   return {
+    social:newSocial(),directory:{},
     users: [],
     invitations: [],
     activationCodes: [],
@@ -4249,6 +4326,7 @@ function normalizeAdminState(value: Partial<AdminStatePayload>): AdminStatePaylo
     if (legacy) userCustomModeLimits[userId] = { limits: legacy, expiresAt: entry.expiresAt, permanent: entry.permanent };
   }
   const normalized: AdminStatePayload = {
+    social:value.social??newSocial(),directory:value.directory??{},
     users: Array.isArray(value.users)
       ? value.users.map((user) => ({ ...user, reservedRoomCodes: normalizeReservedRoomCodes(user.reservedRoomCodes) }))
       : [],
@@ -4368,7 +4446,7 @@ function applyInvitationBody(invitation: WorkerInvitation, body: Record<string, 
     if (!isUserRole(body.role) || body.role === "super-admin") throw new Error("邀请码注册身份不正确");
     invitation.role = body.role;
   }
-  if (body.initialPoints !== undefined) invitation.initialPoints = cleanWorkerInteger(body.initialPoints, "初始积分");
+  if (body.initialPoints !== undefined) invitation.initialPoints = cleanWorkerInteger(body.initialPoints, "初始Pt");
   if (body.initialTitle !== undefined) invitation.initialTitle = cleanOptional(body.initialTitle === null ? null : String(body.initialTitle), 24);
   if (body.initialNicknameColor !== undefined) {
     invitation.initialNicknameColor =
@@ -4610,13 +4688,13 @@ function upsertWorkerActivation(payload: AdminStatePayload, body: Record<string,
   }
   if (body.maxUses !== undefined) activation.maxUses = cleanWorkerInteger(body.maxUses, "最多使用次数", 1);
   if (body.distributionMode !== undefined) {
-    if (!["random", "equal"].includes(String(body.distributionMode))) throw new Error("积分发放模式无效");
+    if (!["random", "equal"].includes(String(body.distributionMode))) throw new Error("Pt发放模式无效");
     activation.distributionMode = body.distributionMode as WorkerActivation["distributionMode"];
   }
-  if (body.totalPoints !== undefined) activation.totalPoints = cleanWorkerInteger(body.totalPoints, "总积分", 1);
+  if (body.totalPoints !== undefined) activation.totalPoints = cleanWorkerInteger(body.totalPoints, "总Pt", 1);
   if (body.windowMs !== undefined) activation.windowMs = body.windowMs === null ? undefined : cleanWorkerInteger(body.windowMs, "滚动周期", 1);
   if (body.expiresAt !== undefined) activation.expiresAt = cleanExpiry(body.expiresAt);
-  if (body.points !== undefined) activation.points = cleanWorkerInteger(body.points, "积分");
+  if (body.points !== undefined) activation.points = cleanWorkerInteger(body.points, "Pt");
   if (body.requireNonNegativeBalance !== undefined) activation.requireNonNegativeBalance = Boolean(body.requireNonNegativeBalance);
   if (body.titleMode !== undefined) {
     if (!["default", "fixed", "user-custom"].includes(String(body.titleMode))) throw new Error("激活码头衔模式不正确");
@@ -4659,9 +4737,9 @@ function upsertWorkerActivation(payload: AdminStatePayload, body: Record<string,
     activation.distributionMode ??= "random";
     activation.totalPoints ??= activation.maxUses;
     if (activation.maxUses > payload.users.length) throw new Error(`总兑换次数不能超过注册用户总数 ${payload.users.length}`);
-    if (activation.totalPoints < activation.maxUses) throw new Error("总积分必须大于或等于总兑换次数");
+    if (activation.totalPoints < activation.maxUses) throw new Error("总Pt必须大于或等于总兑换次数");
     if (activation.distributionMode === "equal" && activation.totalPoints % activation.maxUses !== 0) {
-      throw new Error("均分模式下总积分必须是总兑换次数的整数倍");
+      throw new Error("均分模式下总Pt必须是总兑换次数的整数倍");
     }
     if (
       existing?.redemptions.length &&
@@ -4669,7 +4747,7 @@ function upsertWorkerActivation(payload: AdminStatePayload, body: Record<string,
         activation.totalPoints !== existing.totalPoints ||
         activation.distributionMode !== existing.distributionMode)
     ) {
-      throw new Error("已有兑换记录的积分发放码不能修改发放规则");
+      throw new Error("已有兑换记录的Pt发放码不能修改发放规则");
     }
     activation.points = 0;
     activation.requireNonNegativeBalance = undefined;
@@ -4719,7 +4797,7 @@ function isUserRole(value: unknown): value is UserRole {
 
 function enforceWorkerActivationQuota(activation: WorkerActivation, userId: string, now: number): void {
   if (activation.kind === "point-distribution") {
-    if (activation.redemptions.some((item) => item.userId === userId)) throw new Error("每个用户只能兑换一次该积分发放码");
+    if (activation.redemptions.some((item) => item.userId === userId)) throw new Error("每个用户只能兑换一次该Pt发放码");
     if (activation.redemptions.length >= activation.maxUses) throw new Error("激活码使用次数已达到上限");
     return;
   }
@@ -4741,7 +4819,7 @@ function workerPointDistributionReward(activation: WorkerActivation): number {
   const distributed = activation.redemptions.reduce((sum, redemption) => sum + (redemption.points ?? 0), 0);
   const remainingPoints = totalPoints - distributed;
   const remainingUses = activation.maxUses - activation.redemptions.length;
-  if (remainingUses <= 0 || remainingPoints <= 0) throw new Error("积分已发放完毕");
+  if (remainingUses <= 0 || remainingPoints <= 0) throw new Error("Pt已发放完毕");
   if (activation.distributionMode === "equal") return totalPoints / activation.maxUses;
   if (remainingUses === 1) return remainingPoints;
   const upper = randomPointRewardUpperBound(remainingPoints, remainingUses);
@@ -4754,7 +4832,7 @@ function equalWorkerPointGrants(userIds: string[], perUserPoints: number): { use
 }
 
 function randomWorkerPointGrants(userIds: string[], totalPoints: number): { userId: string; points: number }[] {
-  if (!Number.isInteger(totalPoints) || totalPoints < userIds.length) throw new Error("瓜分总积分必须为整数，且不得小于发放人数");
+  if (!Number.isInteger(totalPoints) || totalPoints < userIds.length) throw new Error("瓜分总Pt必须为整数，且不得小于发放人数");
   let remaining = totalPoints;
   const grants: { userId: string; points: number }[] = [];
   for (let index = 0; index < userIds.length; index += 1) {

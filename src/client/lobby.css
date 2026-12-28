@@ -1,0 +1,23 @@
+.hall.community{width:min(920px,96vw)}
+.hrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0}
+.hrow form,.hrow strong{margin-right:auto}
+.hrow h3{margin:0 auto 0 0}
+.hall :is(input:not([type=checkbox]),textarea,select){background:var(--ui-paper);color:var(--ui-ink);border:1px solid var(--ui-line);border-radius:5px;padding:8px;max-width:100%;font:inherit}
+.hall input[type=number]{width:89px}.hall input[type=color]{height:38px;padding:3px}
+.hall .entry{border-top:1px solid var(--ui-line);padding:10px 0;margin:0;overflow-wrap:anywhere}
+.hall .entry span{color:var(--ui-muted)}.hall .entry button:first-of-type{margin-left:auto}
+.hall .filters{margin-top:20px}.hall .room-list{max-height:34vh;overflow:auto;min-height:96px}
+.hall .editor{display:grid;gap:8px}.hall .editor section{max-height:51vh;overflow:auto}
+.hall output{color:var(--ui-ink)}.hall .editor>button{justify-self:end}
+.hall .editor .entry input[name=name]{width:140px}
+#room-notices{position:fixed;inset:auto 16px 16px auto;width:min(320px,92vw);max-height:44vh;overflow:auto;margin:0;padding:0;border:0;background:none;color:var(--ui-ink);pointer-events:none}
+#room-notices section{pointer-events:auto;background:var(--ui-surface);border:1px solid var(--ui-line);border-left:4px solid var(--primary-theme-color);padding:14px;border-radius:6px;margin-top:8px;overflow-wrap:anywhere}
+#room-notices time{float:right}#room-notices .btn{margin:10px 8px 0 0}
+.modal.lucky-dialog{width:min(860px,96vw)}.news-grid{display:grid;grid-template-columns:2fr 3fr;gap:20px;padding:16px 0}
+#bulletins{border-left:1px solid var(--ui-line);padding-left:20px;max-height:55vh;overflow:auto}
+:is(#bulletins,.hall) article{overflow-wrap:anywhere;margin-bottom:16px}
+:is(#bulletins,.hall) article small{display:block;color:var(--ui-muted);margin:4px 0}
+:is(#bulletins,.hall) article p{white-space:pre-wrap;line-height:1.55}
+.room-gates input[type=checkbox]{width:auto;margin-right:8px}.room-gates label{display:flex;align-items:center}
+.community .wheel b{font-size:11px;width:78px;left:calc(50% - 39px);overflow-wrap:anywhere;line-height:14px}
+@media(max-width:600px){.news-grid{grid-template-columns:1fr}#bulletins{border:0;padding:0}.hall .hrow{gap:6px}.hall .entry small{max-width:45%;overflow-wrap:anywhere}.hall .hrow input:not([type=color]){max-width:44vw}.hall select{max-width:42vw}}

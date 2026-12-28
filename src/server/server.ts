@@ -1,3 +1,5 @@
+import { listing, lobbyView, roomCommand, admit, makeGate } from '../shared/lobby.js';
+import { publicNotices } from '../shared/community.js';
 import express from "express";
 import { createServer as createHttpServer } from "node:http";
 import type { Request } from "express";
@@ -40,7 +42,7 @@ type ClientMessage =
   | { type: "leaveRoom"; code: RoomCode; playerId: string }
   | { type: "heartbeat"; code: RoomCode; playerId: string }
   | { type: "leaveSeat"; code: RoomCode; playerId: string }
-  | { type: "chat"; code: RoomCode; playerId: string; text: string };
+
 
 interface SocketMeta {
   code?: RoomCode;
@@ -140,6 +142,34 @@ app.get('/api/home/:id', async (req, res) => {
   res.json({ nickname, nicknameColor, subtitle, frame, rating, ...publicStats(user) });
 });
 
+app.get('/api/board',async(req,res)=>{
+  const actor=await authFromRequest(req);
+  res.json({notices:publicNotices(users.social,actor?.id),shop:users.social.shop});
+});
+app.get('/api/lobby',async(req,res)=>{
+  const actor=await authFromRequest(req);
+  if(!actor||users.publicFor(actor).disabled) return res.status(403).json({error:'请先登录'});
+  const q=String(req.query.q??'').trim();
+  if(q) return res.json({matches:users.searchMembers(q)});
+  const rooms=(await store.activeRooms()).flatMap(r=>listing(r)??[]);
+  const view=lobbyView(users.social,actor.id,rooms,id=>{
+    const u=users.userById(id);
+    if(u) return {id,nickname:u.nickname||users.publicFor(u).nickname};
+  });
+  res.json(req.query.alerts==='1'?{alerts:view.alerts}:view);
+});
+app.post('/api/lobby',async(req,res)=>{
+  try {
+    const actor=await authFromRequest(req);
+    if(!actor||users.publicFor(actor).disabled) return res.status(403).json({error:'请先登录'});
+    if(req.body.code) {
+      const room=await mustRoom(String(req.body.code));
+      roomCommand(room,users.social,actor.id,req.body);
+      await store.set(room);
+    } else await users.updateSocial(actor,req.body);
+    res.json({ok:true});
+  } catch(e) {res.status(400).json({error:e instanceof Error?e.message:'操作失败'});}
+});
 app.post('/api/shop', async (req, res) => {
   const user = await authFromRequest(req);
   if (!user) return res.status(401).json({error:'请先登录'});
@@ -218,7 +248,7 @@ app.post("/api/users/points/bulk", async (req, res) => {
     if (!actor) return res.status(401).json({ error: "请先登录" });
     res.json(await users.bulkGrantPoints(actor, req.body ?? {}));
   } catch (error) {
-    res.status(400).json({ error: error instanceof Error ? error.message : "一键发放积分失败" });
+    res.status(400).json({ error: error instanceof Error ? error.message : "一键发放Pt失败" });
   }
 });
 
@@ -732,7 +762,9 @@ app.post("/api/rooms", async (_req, res) => {
         existing: true,
       });
     }
+    const gate = await makeGate(_req.body);
     const room = await store.create(capacity, actor.id, roomCode);
+    room.gate = gate;
     room.codeKind = roomCodeMode;
     room.baseBet = baseBet;
     room.rulesetMode = rulesetMode;
@@ -784,7 +816,8 @@ app.post("/api/rooms/:code/join", async (req, res) => {
     const actor = await authFromRequest(req);
     if (!actor) return res.status(401).json({ error: "请先登录后加入联机房间" });
     if (users.publicFor(actor).disabled) return res.status(403).json({ error: "该用户已被禁用，请联系管理员或超级管理员" });
-    const player = joinRoom(room, actor, typeof req.body.playerId === "string" ? req.body.playerId : undefined);
+    if(!await admit(room,actor.id,req.body)) {await store.set(room);return res.json({pending:true});}
+    const player = joinRoom(room, actor, typeof req.body.playerId === "string" ? req.body.playerId : undefined,true);
     await store.set(room);
     res.json({ playerId: player.id, ...roomPayload(room, player.id) });
   } catch (error) {
@@ -869,21 +902,6 @@ app.post("/api/rooms/:code/action", async (req, res) => {
   }
 });
 
-app.post("/api/rooms/:code/chat", async (req, res) => {
-  try {
-    const room = await mustRoom(req.params.code);
-    const actor = await authFromRequest(req);
-    if (!actor) return res.status(401).json({ error: "请先登录" });
-    const playerId = String(req.body.playerId ?? "");
-    ensureActionAccount(room, playerId, actor.id);
-    appendChatMessage(room, playerId, String(req.body.text ?? ""));
-    await store.set(room);
-    broadcastRoom(room);
-    res.json(roomPayload(room, playerId));
-  } catch (error) {
-    res.status(400).json({ error: error instanceof Error ? error.message : "发送消息失败" });
-  }
-});
 
 app.post("/api/rooms/:code/cancel-autoplay", async (req, res) => {
   try {
@@ -1290,12 +1308,7 @@ async function handleMessage(socket: WebSocket, message: ClientMessage): Promise
     return;
   }
 
-  if (message.type === "chat") {
-    ensureSocketPlayer(socket, message.playerId);
-    appendChatMessage(room, message.playerId, message.text);
-    await store.set(room);
-    broadcastRoom(room);
-  }
+
 }
 
 async function confirmStart(room: Room, playerId: string, customRulesHashReady?: string): Promise<void> {
@@ -1938,7 +1951,7 @@ async function timeoutPlay(code: RoomCode, delay = 0): Promise<void> {
   broadcastRoom(room);
 }
 
-function joinRoom(room: Room, actor: StoredUser, playerId?: string): RoomPlayer {
+function joinRoom(room: Room, actor: StoredUser, playerId?: string, admitted=false): RoomPlayer {
   const profile = users.profileFor(actor);
   if (users.publicFor(actor).disabled) throw new Error("该用户已被禁用，请联系管理员或超级管理员");
   const existingByAccount = room.players.find((p) => p.accountId === profile.accountId && !p.bot);
@@ -1955,6 +1968,7 @@ function joinRoom(room: Room, actor: StoredUser, playerId?: string): RoomPlayer 
   }
   if (room.game && room.game.status !== "ended") throw new Error("对局已经开始，只有同席位玩家可以恢复席位");
   if (room.players.length >= roomCapacity(room)) throw new Error("房间已达到预定人数");
+  if(room.gate && !admitted && actor.id!==room.creatorAccountId) throw Error('请先通过大厅加入房间');
   room.creatorAccountId ||= actor.id;
   const player: PlayerState = {
     id: `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
@@ -2028,44 +2042,6 @@ function broadcastRoom(room: Room): void {
   }
 }
 
-function appendChatMessage(room: Room, playerId: string, rawText: string): void {
-  if (!room.game) throw new Error("游戏尚未开始");
-  const player = room.game.players.find((item) => item.id === playerId);
-  if (!player) throw new Error("席位不存在");
-  const text = rawText.trim().replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 300);
-  if (!text) throw new Error("聊天消息不能为空");
-  const message = { id: `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, timestamp: Date.now(), playerId, nickname: player.nickname, text };
-  room.game.chat ??= [];
-  room.game.chat.push(message);
-  room.game.chat = room.game.chat.slice(-200);
-  room.game.log.unshift(`${player.nickname}：${text}`);
-  room.game.eventLog ??= [];
-  const event: GameEventLogEntry = {
-    sequence: room.game.eventLog.length + 1,
-    timestamp: message.timestamp,
-    category: "聊天" as const,
-    playerId,
-    username: player.profile?.username,
-    nickname: player.profile?.nickname ?? player.nickname,
-    role: player.profile?.role,
-    operation: "发送聊天消息",
-    cards: [],
-    result: text,
-    remainingCards: [...player.hand].map((card) => typeof card === "string" ? card : card.cardId),
-    solutionCards: room.game.zones.solution.map((card) => typeof card === "string" ? card : card.cardId),
-    productGroups: room.game.zones.products.map((group) => group.cards.map((card) => typeof card === "string" ? card : card.cardId)),
-    waitMs: room.game.eventLog.length ? Math.max(0, message.timestamp - room.game.eventLog[room.game.eventLog.length - 1].timestamp) : 0,
-    currentPlayerId: room.game.players[room.game.currentPlayer]?.id,
-    direction: room.game.direction,
-    status: room.game.status,
-    drawPileCount: room.game.zones.drawPile.length,
-    discardCards: room.game.zones.discard.map((card) => typeof card === "string" ? card : card.cardId),
-  };
-  room.game.eventLog.push(event);
-  const snapshot = JSON.parse(JSON.stringify(room.game));
-  snapshot.eventLog = [];
-  event.snapshot = snapshot;
-}
 
 async function persistReplay(room: Room): Promise<void> {
   const game = room.game;

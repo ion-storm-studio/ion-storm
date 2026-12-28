@@ -1,9 +1,12 @@
+import { checkDebugOwner, debugging } from './festival.js';
 import { apiFetch } from './mobile.js';
 import { avatar, openCommunity } from './community.js';
 import "./styles.css";
 import "./festival.css";
 import './community.css';
-import { applyPack, selectPack, pack, quickChat, subtitle as packSubtitle, syncPack } from './festival.js';
+import {watchLobby,openHall,showNews,loginNotices} from './lobby.js';
+import {manageContent} from './manage-content.js';
+import { applyPack, selectPack, pack, subtitle as packSubtitle, syncPack } from './festival.js';
 import { openReplay } from "./replay.js";
 import { rankLegalActions } from "../shared/action-ranking.js";
 import { CARDS, COLOR_IONS, FORMULA_HTML, LABELS, compareHandCards, isIon, totalCards } from "../shared/cards.js";
@@ -554,6 +557,11 @@ let duelCooldownUntil = 0;
 let selfId = localStorage.getItem("ionStormPlayerId") ?? "";
 let authToken = localStorage.getItem("ionStormAuthToken") ?? "";
 let currentUser: PublicUser | undefined;
+let access={listed:true,approval:false,password:''};
+watchLobby(()=>currentUser?.id,async(code,password,invited)=>{
+  if(room&&room.code!==code&&mode==='online')throw Error('请先退出当前房间');
+  await joinRoom(code,0,password,invited);
+});
 let selectedCard: CardId | "all" = "all";
 let selectedHandIndex: number | null = null;
 let enoughHand: { key: string; options: Map<CardId, RulesetAction[]>; card?: CardId; index: number } | undefined;
@@ -848,7 +856,7 @@ installBridge({
 applyPack();
 applyThemeColor(themeColor, false);
 render();
-void refreshAuth();
+void refreshAuth(true);
 // 顶栏两个下拉（中间「对局状态」/ 右侧「管理」）：点菜单外面任何地方都收起。
 // 菜单自己的按钮在 bind() 里单独处理（点完一项就收），触发按钮本身在 .status-menu / .top-menu
 // 里面，所以这里放行、交给对应的 toggle-* 自己翻转。
@@ -1026,7 +1034,7 @@ function renderProfileModal(): string {
         <div class="profile-head">
           <strong class="profile-nickname nickname-text" style="--nickname-color:${escapeAttr(user.nicknameColor)}">${escapeHtml(user.nickname)}</strong>
           <span class="username-text">@${escapeHtml(user.username)}</span>
-          <span class="profile-meta">${escapeHtml(user.subtitle ?? roleLabel(user.role))} · ${user.points.toFixed(2)} 积分 · Au ${(user.au ?? 0).toFixed(2)} mol · 水平分 ${(user.rating??1000).toFixed(2)} · 胜局 ${user.gamesWon}/${user.gamesPlayed}</span>
+          <span class="profile-meta">${escapeHtml(user.subtitle ?? roleLabel(user.role))} · ${user.points.toFixed(2)} 积分 · ${(user.au ?? 0).toFixed(2)} mol Pt · 水平分 ${(user.rating??1000).toFixed(2)} · 胜局 ${user.gamesWon}/${user.gamesPlayed}</span>
         </div>
         <div class="profile-entries">
           <button class="btn profile-entry" data-act="edit-profile">
@@ -1035,7 +1043,7 @@ function renderProfileModal(): string {
           </button>
           <button class="btn profile-entry" data-act="redeem-activation">
             <span class="profile-entry-name">兑换码 / 激活码</span>
-            <span class="profile-entry-note">兑换Au、身份与专属功能</span>
+            <span class="profile-entry-note">兑换Pt、身份与专属功能</span>
           </button>
           ${reservedVisible ? `<button class="btn profile-entry" data-act="open-reserved-room-codes" data-user-id="${escapeAttr(user.id)}"${reservedUnlocked ? "" : " disabled"}>
             <span class="profile-entry-name">专属房间号</span>
@@ -1046,7 +1054,7 @@ function renderProfileModal(): string {
             <span class="profile-entry-note">${escapeHtml(winMusicNote)}</span>
           </button>` : ""}
         </div>
-        <p class="muted profile-footnote">这里是账号自己的功能；用户列表、禁用/启用、权限与Au调整在「设置 → 用户管理」，工单在「设置 → 工单管理」。</p>
+        <p class="muted profile-footnote">这里是账号自己的功能；用户列表、禁用/启用、权限与Pt调整在「设置 → 用户管理」，工单在「设置 → 工单管理」。</p>
       </section>
     </div>
   `;
@@ -1061,7 +1069,11 @@ function renderProfileModal(): string {
 
 function render(): void {
   document.documentElement.dataset.deck = currentUser?.back ?? '';
-  if ((currentUser || !authToken) && pack !== 'normal' && !currentUser?.owned?.includes(pack)) {
+  const back=currentUser?.back;
+  if(back?.match(/^back_[0-9a-f]{6}$/)) document.documentElement.style.setProperty('--shop-back','linear-gradient(45deg,#16172c,#'+back.slice(5)+')');
+  else document.documentElement.style.removeProperty('--shop-back');
+  checkDebugOwner(currentUser);
+  if (!debugging() && (currentUser || !authToken) && pack !== 'normal' && !currentUser?.owned?.includes(pack)) {
     selectPack('normal');
     applyPack();
   }
@@ -1102,7 +1114,7 @@ function render(): void {
                <div class="lobby-actions-row">
                  <button class="btn" data-act="open-local">本地游戏</button>
                  <button class="btn primary" data-act="open-online">联机游戏</button>
-                 <button class="btn" data-act="open-join">加入房间</button>
+                 <button class="btn" data-act="open-lucky">今日公告</button>
                  <button class="btn" data-act="open-replay">对局回放</button>
                </div>
              </div>
@@ -1160,10 +1172,8 @@ function render(): void {
   // 浮层记录跟上当前层级：多一层压一条（返回键就能一层层关），少一层退一条。
   syncOverlayHistory();
   if (startScreen && pack === 'normal') ensureStartScreenBackground();
-  if (startScreen && pack === 'spring') {
-    app.querySelector('.start-screen')?.insertAdjacentHTML('beforeend', '<button class="btn" id="homeMusic" hidden></button>');
-  }
-  syncPack(startScreen, game?.id, game?.chat);
+
+  syncPack(startScreen, game?.id);
   scheduleLocalOpeningExchange();
   bind();
   renderTimer();
@@ -1792,6 +1802,7 @@ function renderGameActionButtons(): string {
   return [
     renderRefreshButton(),
     `<button class="btn" data-act="copy-room-link">复制链接</button>`,
+    currentUser?.id===room.creatorAccountId ? '<button class="btn" data-act="invite-friends">邀请好友</button>' : '',
     room.rulesetMode === "custom" ? `<button class="btn" data-act="view-room-rules">查看房间设置</button>` : "",
     room.duelMode || room.rulesetMode === "custom" ? "" : `<button class="btn" data-act="add-online-bot" ${currentUser && (room.status === "lobby" || room.status === "ended") && room.players.length < room.capacity ? "" : "disabled"}>添加机器人</button>`,
     currentUser?.id === room.creatorAccountId && !room.duelMode ? `<button class="btn room-edit-trigger" data-act="edit-room">编辑房间</button>` : "",
@@ -1835,8 +1846,7 @@ function renderBoard(): string {
         <div class="card-grid products-zone">${renderProducts(zones?.products ?? [])}</div>
       </div>
     </section>
-    ${game?.chat?.length ? `<div class="chat-popups">${game.chat.slice(-4).map((message) => `<div class="chat-popup"><strong>${escapeHtml(message.nickname)}</strong><span>${escapeHtml(message.text)}</span></div>`).join("")}</div>` : ""}
-    ${mode === "online" && game?.status !== "ended" ? `<form class="chat-compose" id="chatCompose">${quickChat()}<input id="chatInput" maxlength="300" placeholder="输入消息…" autocomplete="off" /><button class="btn primary" type="submit">发送</button></form>` : ""}
+
   `;
 }
 
@@ -2150,11 +2160,13 @@ function renderModal(): string {
     return `
       <div class="modal-backdrop" data-backdrop-dismiss>
         <section class="modal panel lucky-dialog" role="dialog" aria-modal="true" aria-labelledby="luckyTitle">
-          <div class="modal-head"><h2 id="luckyTitle">今日幸运值</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
+          <div class="modal-head"><h2 id="luckyTitle">今日幸运值与公告</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
+          <div class="news-grid"><div>
           <p class="lucky-value">你今天的幸运值：<strong>${modal.value}</strong></p>
           <p class="muted">${currentUser
         ? "和你的账号绑定，每天 0 点后重新生成，换台设备也是同一个数。"
         : "按本机记录，每天 0 点后重新生成；登录后会改为跟账号走。"}纯属娱乐，不影响发牌与判定。</p>
+          </div><div id="bulletins">加载公告中…</div></div>
         </section>
       </div>
     `;
@@ -2165,9 +2177,9 @@ function renderModal(): string {
         <section class="modal panel credits-dialog" role="dialog" aria-modal="true" aria-labelledby="creditsTitle">
           <div class="modal-head"><h2 id="creditsTitle">项目信息</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
           <div class="credits-list">
-            <div class="credits-row"><strong>项目版本</strong><span>离子风暴开源版 v1.1.1</span></div>
+            <div class="credits-row"><strong>项目版本</strong><span>离子风暴开源版 v1.1.2</span></div>
             <div class="credits-row"><strong>技术栈</strong><span>TypeScript、Vite、Node.js、Cloudflare Workers</span></div>
-            <strong class="credits-signature">最后更新日期（UTC+8）：2026-12-27 · v1.1.1</strong>
+            <strong class="credits-signature">最后更新日期（UTC+8）：2026-12-28 · v1.1.2</strong>
           </div>
         </section>
       </div>
@@ -2231,6 +2243,8 @@ function renderModal(): string {
         : ""
       }
             ${roomCodeFields}
+            ${modal.kind==='online'?`<div class="field"><label>房间密码（可选）</label><input id="roomPassword" type="password" maxlength="64" autocomplete="new-password" value="${escapeAttr(access.password)}" placeholder="留空则无需密码"></div>
+            <div class="field room-gates"><label><input type="checkbox" id="roomPublic" ${access.listed?'checked':''}> 在联机大厅公开</label><label><input type="checkbox" id="roomApproval" ${access.approval?'checked':''}> 加入需房主同意</label></div>`:''}
             ${customSourceField}
             ${customMode ? `<div class="field wide"><label>自定义规则</label><div class="rules-picker"><span>${modal.customPresetLoading ? "正在加载所选预设…" : modal.customPresetEdited ? "已从所选预设创建可编辑副本" : selectedPresetId ? `所选预设：${escapeHtml(enabledCustomPresets.find((preset) => preset.id === selectedPresetId)?.displayName ?? selectedPresetId)}` : modal.customRules ? "已修改的自定义规则" : blankSelected ? "空白牌堆（已载入内置卡牌库）" : `经典模式预设（${escapeHtml(PLATFORM_PRESET.name)}）`}</span><button class="btn" type="button" data-act="open-rules-editor" ${modal.customPresetLoading ? "disabled" : ""}>编辑规则</button></div><small>${modal.customPresetEdited ? "编辑只应用到这次创建的对局，不会修改服务器预设。" : "选择任意预设后仍可编辑；联机创建后规则快照冻结，本局不变。"}</small></div>` : ""}
           </div>
@@ -2249,6 +2263,7 @@ function renderModal(): string {
           ${modal.error ? `<div class="form-error">${escapeHtml(modal.error)}</div>` : ""}
           <div class="setup-grid modal-grid">
             <div class="field"><label>房间号</label><input id="joinCode" inputmode="numeric" pattern="[0-9]+" value="${escapeAttr(modal.code)}" /><small>请输入纯数字房间号；普通房间号为六位，专属房间号可使用其原始位数。</small></div>
+            <div class="field"><label>房间密码</label><input id="joinPassword" type="password" maxlength="64"></div>
           </div>
           <p class="muted">${currentUser ? "将使用你的昵称加入，并在昵称下显示用户名。" : "请先登录账号后加入联机房间。"}</p>
           <div class="top-actions"><button class="btn primary" data-act="modal-submit">加入</button></div>
@@ -2304,7 +2319,7 @@ function renderModal(): string {
 /**
  * 「用户管理」页签的内容，也就是管理员后台。原 renderUserPage() 的整块模板原样搬过来，
  * 只去掉 renderPageShell 那一层页面骨架，改为返回可直接塞进页签容器的 HTML。
- * 这里只保留管理别人的工具：用户列表、禁用/启用、身份与权限、Au调整、批量操作。
+ * 这里只保留管理别人的工具：用户列表、禁用/启用、身份与权限、Pt调整、批量操作。
  * 「编辑个人资料」「专属房间号」「胜利音效」「兑换码」都已移到个人中心（renderProfileModal），
  * 「工单/申请」在「工单管理」页签里（renderTicketsPane），所以这个工具条里都不再出现。
  */
@@ -2548,7 +2563,7 @@ function renderWinScoringLines(state: ClientGame): string {
   const results = state.scoring?.awards;
   if (!results) return '<p>等待服务器结算</p>';
   return `<div class="award-report"><strong>个人结算 · 共 ${state.scoring?.turns ?? 1} 回合</strong>
-    ${results.map(a=>`<details><summary>${escapeHtml(state.players.find(p=>p.id===a.id)?.nickname ?? '')} · +${a.points.toFixed(2)} 积分 / Au (mol) · 水平 ${a.delta>=0?'+':''}${a.delta.toFixed(2)}</summary>
+    ${results.map(a=>`<details><summary>${escapeHtml(state.players.find(p=>p.id===a.id)?.nickname ?? '')} · +${a.points.toFixed(2)} 积分 / +${a.points.toFixed(2)} mol Pt · 水平 ${a.delta>=0?'+':''}${a.delta.toFixed(2)}</summary>
     反应分 ${a.stats.reactions} · 功能分 ${a.stats.functions} · 炸 ${a.stats.bombs} 次 · 水平修正 ${a.factor.toFixed(3)} · 水平分 ${(a.rating+a.delta).toFixed(2)}</details>`).join('')}</div>`;
 }
 
@@ -2607,6 +2622,10 @@ function bindCardSizeResize(): void {
 }
 
 function bind(): void {
+  if(modal?.kind==='lucky')void showNews();
+  document.getElementById('roomPassword')?.addEventListener('input',e=>access.password=(e.target as HTMLInputElement).value);
+  document.getElementById('roomPublic')?.addEventListener('change',e=>access.listed=(e.target as HTMLInputElement).checked);
+  document.getElementById('roomApproval')?.addEventListener('change',e=>access.approval=(e.target as HTMLInputElement).checked);
   bindCardDescriptionBubbles();
   bindCardActionFlyout();
   document.querySelector<HTMLSelectElement>("#enoughCount")?.addEventListener("change", event => {
@@ -2620,31 +2639,7 @@ function bind(): void {
     button.disabled = true;
     try { await submit(action); } finally { button.disabled = false; }
   });
-  document.querySelectorAll<HTMLButtonElement>('[data-greeting]').forEach(button => {
-    button.onclick = () => {
-      button.closest('details')!.open = false;
-      void chatSubmit(button.textContent ?? '');
-    };
-  });
-  document.querySelector<HTMLFormElement>("#chatCompose")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    void chatSubmit();
-  });
-  async function chatSubmit(greeting?: string) {
-    const input = document.querySelector<HTMLInputElement>("#chatInput");
-    const text = greeting ?? input?.value.trim() ?? "";
-    if (!text || !room || !selfId) return;
-    input!.disabled = true;
-    try {
-      await sendOnlineMessage({ type: "chat", code: room.code, playerId: selfId, text }, `/api/rooms/${room.code}/chat`, { playerId: selfId, text });
-      if (!greeting) input!.value = "";
-    } catch (error) {
-      toast(error instanceof Error ? error.message : "发送消息失败");
-    } finally {
-      input!.disabled = false;
-      if (!greeting) input!.focus();
-    }
-  }
+
   document.querySelectorAll<HTMLButtonElement>("[data-ui-style]").forEach((button) => {
     button.onclick = () => {
       const style = button.dataset.uiStyle!;
@@ -3379,6 +3374,8 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
       input.focus();
     }
   }
+  if(action==='manage-content'&&currentUser?.superAdmin) return manageContent();
+  if(action==='invite-friends'&&room&&room.creatorAccountId===currentUser?.id) return openHall(()=>{},room.code);
   if (action === "open-lucky") {
     // 值在这里算一次存进 modal，重渲染时不会变。
     modal = { kind: "lucky", value: todayLuckyValue() };
@@ -3744,8 +3741,8 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
   if (action === "open-online") {
     if (!currentUser) {
       modal = { kind: "auth", mode: "login", username: "" };
-      toast("请先登录后创建联机房间");
-    } else openSetupModal("online");
+      toast("请先登录后进入联机大厅");
+    } else openHall(()=>openSetupModal('online'));
   }
   if (action === "open-join") {
     if (!currentUser) {
@@ -4140,6 +4137,7 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
 
 
 function openSetupModal(kind: "local" | "online"): void {
+  access={listed:true,approval:false,password:''};
   if (game?.winnerId) dismissedWinnerId = game.winnerId;
   modal = { kind, ruleset: "classic", playerCount: 2, botCount: 0, baseBet: 5, initialHandSize: "", turnTimeLimit: "", openingExchangeTime: "" };
   if (currentUser) void loadEnabledCustomPresets();
@@ -4267,6 +4265,7 @@ async function submitModal(): Promise<void> {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({
+        ...access,
         capacity: playerCount,
         baseBet,
         initialHandSize,
@@ -4306,24 +4305,27 @@ async function submitModal(): Promise<void> {
     }
     pendingOnlineBots = 0;
     modal = null;
-    await joinRoom(code);
+    await joinRoom(code,0,document.querySelector<HTMLInputElement>('#joinPassword')?.value);
   }
 }
 
-async function joinRoom(code: string, botsToAdd = 0): Promise<void> {
+async function joinRoom(code: string, botsToAdd = 0,password="",invited=false): Promise<void> {
   const joinVersion = ++roomJoinVersion;
   const res = await apiFetch(`/api/rooms/${code}/join`, {
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify({ playerId: selfId || undefined }),
+    body: JSON.stringify({ password,invited,playerId: selfId || undefined }),
   });
   if (joinVersion !== roomJoinVersion) return;
   if (!res.ok) {
-    toast((await res.json()).error ?? "加入失败");
+    const error=(await res.json()).error ?? '加入失败';
+    if(error.includes('房间密码')) modal={kind:'join',code,error};
+    else toast(error);
     render();
     return;
   }
   const data = await res.json();
+  if(data.pending){modal=null;toast('已提交申请，请等待房主同意');render();return;}
   if (joinVersion !== roomJoinVersion) return;
   const contextVersion = beginGameContextSwitch();
   selfId = data.playerId;
@@ -4670,18 +4672,18 @@ async function submitBulkGrantPoints(): Promise<void> {
     const payload: Record<string, unknown> = { targetUserIds, distributionMode };
     if (distributionMode === "equal") {
       const perUserPoints = Number(inputValue("bulkGrantPerUserPoints"));
-      if (!Number.isInteger(perUserPoints)) throw new Error("每个人得到的Au数必须是整数");
+      if (!Number.isInteger(perUserPoints)) throw new Error("每个人得到的Pt数必须是整数");
       payload.perUserPoints = perUserPoints;
     } else {
       const totalPoints = Number(inputValue("bulkGrantTotalPoints"));
-      if (!Number.isInteger(totalPoints) || totalPoints < targetUserIds.length) throw new Error("发放总Au数必须是整数，且不能小于已选人数");
+      if (!Number.isInteger(totalPoints) || totalPoints < targetUserIds.length) throw new Error("发放总Pt数必须是整数，且不能小于已选人数");
       payload.totalPoints = totalPoints;
     }
     await httpPost("/api/users/points/bulk", payload);
     dialog = null;
-    toast("Au已发放");
+    toast("Pt已发放");
     await loadUsersPage();
-    // 弹窗版激活码管理里也能发Au（工具条上的「一键发放Au」），发完顺手把它的列表刷新一下。
+    // 弹窗版激活码管理里也能发Pt（工具条上的「一键发放Pt」），发完顺手把它的列表刷新一下。
     // 判据从「地址是不是 /activation」换成「当前开着的是不是激活码弹窗」——/activation 路由已经没了。
     if (modal?.kind === "activation") await loadActivationCodes();
   } catch (error) {
@@ -6254,12 +6256,13 @@ function productTitleHtml(product: ClientGame["zones"]["products"][number]): str
 // （S0 地基）。其中四个需要「当前对局的自定义规则」的函数改成走 context 的 getBridge().customRules()，
 // 与原来直接读 customRulesOf(game) 完全等价。
 
-async function refreshAuth(): Promise<void> {
+async function refreshAuth(onStartup=false): Promise<void> {
   if (!authToken) return;
   try {
     const data = await httpGet("/api/auth/me");
     currentUser = data.user;
     if (currentUser && modal?.kind === "auth") modal = null;
+    if(onStartup && currentUser) void loginNotices(currentUser.id).catch(()=>toast('未能加载公告'));
     if (!currentUser) {
       authToken = "";
       localStorage.removeItem("ionStormAuthToken");
@@ -6319,6 +6322,7 @@ async function submitAuth(): Promise<void> {
     currentUser = data.user;
     localStorage.setItem("ionStormAuthToken", authToken);
     localStorage.setItem("ionStormGuestOk", "1");
+    if(authMode==='login') void loginNotices(data.user.id).catch(()=>toast('未能加载公告'));
     await refreshRequestNotifications();
     modal = null;
     if (location.pathname === "/invite") {
@@ -6674,11 +6678,7 @@ async function saveUserFromDialog(userId: string): Promise<void> {
   const original = managedUsers.find((user) => user.id === userId) ?? (currentUser?.id === userId ? currentUser : undefined);
   if (!original) return;
   const patch: Record<string, unknown> = {};
-  // 「编辑用户」（管理员，renderEditUserDialog）和「编辑个人资料」（本人，renderProfileDialog）
-  // 共用这一条保存路径，两个弹窗的字段集刻意不重叠。昵称 / 新密码只存在于个人资料弹窗里，
-  // 所以这里用「元素在不在」来决定写不写：拿不到元素就跳过，管理员从「编辑用户」保存时
-  // patch 里永远不会出现 nickname / password（改不动别人的昵称和密码），普通用户从
-  // 「编辑个人资料」保存时也不会出现积分 / 权限 / 身份这些超管字段。
+  // 个人资料和管理窗口共用保存路径；调试模式下超管也可编辑昵称。
   const nickname = (document.getElementById("editNickname") as HTMLInputElement | null)?.value;
   const password = (document.getElementById("editPassword") as HTMLInputElement | null)?.value;
   const title = inputValue("editTitle");
@@ -6689,6 +6689,20 @@ async function saveUserFromDialog(userId: string): Promise<void> {
   if (title !== undefined && title.trim() !== (original.title ?? "")) patch.title = title.trim() || null;
   if (nicknameColor !== undefined && nicknameColor.trim() !== original.nicknameColor) patch.nicknameColor = nicknameColor.trim() || null;
   if (points !== undefined && Number(points) !== original.au) patch.points = Number(points);
+  if (currentUser?.superAdmin && debugging() && document.getElementById('debug-rating')) {
+    const changes: Record<string, unknown> = {};
+    for (const field of ['points','rating','gamesPlayed','gamesWon'] as const) {
+      const input = document.querySelector<HTMLInputElement>('#debug-' + field)!;
+      if (!input.reportValidity()) return;
+      if (input.valueAsNumber !== Number((original[field] ?? 1000).toFixed(2))) changes[field] = input.valueAsNumber;
+    }
+    const items = Array.from(document.querySelectorAll<HTMLInputElement>('[data-debug-item]'));
+    if (items.some(el => el.checked !== !!original.owned?.includes(el.dataset.debugItem!))) {
+      const extra=(original.owned??[]).filter(id=>!items.some(el=>el.dataset.debugItem===id));
+      changes.owned = [...extra,...items.filter(el=>el.checked).map(el=>el.dataset.debugItem)];
+    }
+    if (Object.keys(changes).length) patch.debug = changes;
+  }
   const taxRateMode = selectValue("editTaxRateMode");
   if (taxRateMode === "default" && original.taxRatePercent !== undefined) patch.taxRatePercent = null;
   if (taxRateMode === "custom") {
@@ -7043,7 +7057,7 @@ async function savePointDistributionFromDialog(existingCode?: string): Promise<v
     if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > maximumUses) {
       throw new Error(`领取人数必须是 1-${maximumUses} 的整数`);
     }
-    if (!Number.isInteger(totalPoints) || totalPoints < maxUses) throw new Error("发放Au必须为整数，且总额不得小于领取人数");
+    if (!Number.isInteger(totalPoints) || totalPoints < maxUses) throw new Error("发放Pt必须为整数，且总额不得小于领取人数");
     const expiresAtInput = inputValue("pointDistributionExpiresAt");
     if (selectValue("pointDistributionExpiryMode") === "absolute" && !expiresAtInput) throw new Error("请选择失效时间");
     await httpPost("/api/activations", {
@@ -7840,9 +7854,9 @@ function updatePointDistributionFields(): void {
   const totalPoints = Number(inputValue("pointDistributionTotalPoints") ?? 0);
   const perUserPoints = Number(inputValue("pointDistributionPerUserPoints") ?? 0);
   const average = document.getElementById("pointDistributionAverageHint");
-  if (average) average.textContent = `人均获得：${formatAverage(totalPoints / maxUses)}`;
+  if (average) average.textContent = `人均获得：${Number(formatAverage(totalPoints / maxUses)).toFixed(2)} mol Pt`;
   const total = document.getElementById("pointDistributionTotalHint");
-  if (total) total.textContent = `总发放Au数：${maxUses * perUserPoints}`;
+  if (total) total.textContent = `总发放Pt数：${Number(maxUses * perUserPoints).toFixed(2)} mol Pt`;
 }
 
 function updateBulkGrantHints(): void {
@@ -7854,9 +7868,9 @@ function updateBulkGrantHints(): void {
   const totalPoints = Number(inputValue("bulkGrantTotalPoints") ?? 0);
   const perUserPoints = Number(inputValue("bulkGrantPerUserPoints") ?? 0);
   const average = document.getElementById("bulkGrantAverageHint");
-  if (average) average.textContent = `人均获得：${selectedCount ? formatAverage(totalPoints / selectedCount) : "0"}`;
+  if (average) average.textContent = `人均获得：${Number(selectedCount ? formatAverage(totalPoints / selectedCount) : "0").toFixed(2)} mol Pt`;
   const total = document.getElementById("bulkGrantTotalHint");
-  if (total) total.textContent = `总发放Au数：${selectedCount * (Number.isFinite(perUserPoints) ? perUserPoints : 0)}`;
+  if (total) total.textContent = `总发放Pt数：${Number(selectedCount * (Number.isFinite(perUserPoints) ? perUserPoints : 0)).toFixed(2)} mol Pt`;
 }
 
 function updateActivationGrantFields(id: "Admin" | "Advanced"): void {

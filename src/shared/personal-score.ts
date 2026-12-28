@@ -21,27 +21,29 @@ export function affected(score: GameScoringState | undefined, id: string, ions: 
   score.lastAffected = ions;
 }
 export const round = (n: number) => Math.round(n * 100) / 100;
-export function calculateAwards(game: Pick<AnyGameState, 'players' | 'scoring'>): Award[] {
+export function calculateAwards(game: Pick<AnyGameState, 'players' | 'scoring' | 'winnerId'>): Award[] {
   const people = game.players.filter(p => !p.bot);
-  const count = people.length;
-  const hands = people.reduce((sum, p) => sum + p.hand.length, 0);
-  const ratings = people.map(p => p.profile?.rating ?? 1000);
+  const opponents = people.length - 1;
+  const hands = people.reduce((sum,p) => sum + p.hand.length, 0);
   const turns = game.scoring?.turns ?? 1;
-  const result = people.map((player, i) => {
+  const rows = people.map(player => {
     const stats = game.scoring?.individual?.[player.id] ?? blank();
-    const rating = ratings[i];
-    // The reciprocal is undefined at -1000 and negative beyond it.
-    const factor = count < 2 ? 0 : ratings.reduce((sum, other, j) => {
-      const denominator = 1 + (rating - other) / 1000;
-      return sum + (i === j ? 0 : denominator > 0 ? 1 / denominator : 1);
-    }, 0) / (count - 1);
-    const base = 5 * (stats.reactions + stats.functions) * Math.sqrt(stats.bombs + 1) + Math.sqrt(turns) * (count - 1) ** 2;
-    return { id: player.id, accountId: player.accountId, stats, factor, rating, delta: 0,
-      points: round(base * hands / (player.hand.length + 1) * factor) };
+    const base = (5 * (stats.reactions + stats.functions) * Math.sqrt(stats.bombs + 1) + Math.sqrt(turns) * opponents ** 2) * hands / (player.hand.length + 1);
+    return {id:player.id, accountId:player.accountId, stats, base, won:player.id === game.winnerId, rating:player.profile?.rating ?? 1000};
   });
-  const total = result.reduce((sum, p) => sum + p.points, 0);
-  if (total) for (const p of result) {
-    p.delta = Math.max(-p.rating, (p.points / total - 1 / count) * 100);
-  }
-  return result;
+  return rows.map(({base,won,...player},i) => {
+    if (!opponents) return {...player, points:0, factor:0, delta:0};
+    let correction = 0, difference = 0;
+    for (const [j,other] of rows.entries()) {
+      if (i === j) continue;
+      const gap = other.rating - player.rating;
+      correction += Math.tanh(gap / 800);
+      // Compare raw performance, never the handicap-adjusted currency payout.
+      const actual = won ? 1 : other.won ? 0 : base === other.base ? 0.5 : Number(base > other.base);
+      const expected = Math.min(.85, Math.max(.15, 1 / (1 + 10 ** (gap / 1000))));
+      difference += actual - expected;
+    }
+    const factor = 1 + .25 * correction / opponents;
+    return {...player, factor, delta:24 * difference / opponents, points:round(base * factor * (won ? 1.5 : .8))};
+  });
 }

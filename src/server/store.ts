@@ -21,6 +21,7 @@ export interface RoomEditNotice {
 }
 
 export interface Room {
+  gate?: import('../shared/lobby.js').Gate;
   code: RoomCode;
   codeKind?: "custom" | "reserved";
   players: RoomPlayer[];
@@ -70,6 +71,10 @@ export class RoomStore {
     this.redis = createClient({ url });
     this.redis.on("error", (error) => console.warn("[redis]", error.message));
     await this.redis.connect();
+    // Restore the lobby index as well as rooms reached by a direct link.
+    for await (const keys of this.redis.scanIterator({MATCH:key('*'),COUNT:100})) {
+      for (const k of Array.isArray(keys)?keys:[keys]) await this.get(k.slice(key('').length));
+    }
   }
 
   async create(capacity = 2, creatorAccountId = "", requestedCode?: RoomCode): Promise<Room> {

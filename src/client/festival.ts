@@ -2,16 +2,35 @@ import { audio } from './audio.js';
 import { startScreenAnimationEnabled } from './start-background.js';
 import { festivalTime } from './festival-time.js';
 import { nightSky } from './festival-fx.js';
-import type { ChatMessage } from '../shared/types.js';
 
 export const packs = { normal: '默认', midnight: '跨年', spring: '春节' };
 const root = document.documentElement;
 const stored = localStorage.getItem('ionStormPack');
 export let pack = stored === 'midnight' || stored === 'spring' ? stored : 'normal';
+let debugOwner = '';
+let offset = 0;
+export const previewTime = () => Date.now() + offset;
+export const simulated = () => offset !== 0;
+export const debugging = () => !!debugOwner;
+export function setPreviewTime(time?: number) {
+  if (debugOwner) offset = time === undefined ? 0 : time - Date.now();
+}
+export function setDebugOwner(id: string) {
+  if (debugOwner === id) return;
+  debugOwner = id;
+  offset = 0;
+  if (!id) {
+    selectPack(localStorage.getItem('ionStormPack') || 'normal');
+    applyPack();
+  }
+}
+export function checkDebugOwner(user?: {id:string; superAdmin?:boolean} | null) {
+  if (debugOwner && (!user?.superAdmin || user.id !== debugOwner)) setDebugOwner('');
+}
 export function selectPack(value: string) {
   if (!Object.hasOwn(packs, value)) return;
   pack = value;
-  localStorage.setItem('ionStormPack', value);
+  if (!debugOwner) localStorage.setItem('ionStormPack', value);
 }
 export function applyPack() {
   if (pack === 'spring' && !document.querySelector('#springDeckPreload')) {
@@ -27,31 +46,6 @@ export function applyPack() {
   else root.dataset.pack = pack;
 }
 
-const voices = new Map([
-  ['恭！喜！发！财！', new URL('../../恭！喜！发！财！.mp3', import.meta.url).href],
-  ['耶咦耶咦耶啊哦～', new URL('../../耶咦耶咦耶啊哦.mp3', import.meta.url).href],
-]);
-export function quickChat() {
-  return pack !== 'spring' ? '' : `<details class="festival-chat"><summary class="btn">语音</summary><div>${[...voices.keys()].map(text =>
-    `<button type="button" class="btn" data-greeting>${text}</button>`).join('')}</div></details>`;
-}
-let lastGame: string | undefined, lastMessage: string | undefined;
-let speech: HTMLAudioElement | undefined;
-function receive(gameId?: string, messages: ChatMessage[] = []) {
-  const previous = lastMessage ? messages.findIndex(m => m.id === lastMessage) : -1;
-  const fresh = gameId && gameId === lastGame && (!lastMessage || previous >= 0);
-  lastGame = gameId;
-  lastMessage = messages.at(-1)?.id;
-  if (!audio.enabled || !fresh) speech?.pause();
-  if (!fresh || !audio.enabled) return;
-  for (const msg of messages.slice(previous + 1)) {
-    const src = voices.get(msg.text);
-    if (!src) continue;
-    speech?.pause();
-    speech = new Audio(src);
-    void speech.play().catch(() => {});
-  }
-}
 
 export function subtitle() {
   if (pack === 'normal') return '<span>130 张化学反应牌 · 本地与联机</span>';
@@ -64,68 +58,44 @@ const knot = `<svg viewBox="0 0 100 180" fill="none" stroke="currentColor" strok
   <circle cx="50" cy="103" r="7" fill="#ffcb58"/></svg>`;
 function springArt() {
   const chain = Array.from({length: 16}, (_, i) => `<i style="--i:${i}"></i>`).join('');
-  return `<div class="spring-art">${['left','right'].map(side => `<div class="ornament ${side}">
+  return `<div class="spring-art ${startScreenAnimationEnabled()?'live':''}">${['left','right'].map(side => `<div class="ornament ${side}">
     <div class="crackers">${chain}</div><div class="paper-knot">${knot}</div><div class="blessing"><b>F</b></div></div>`).join('')}</div>
-    <div class="thaw" hidden><div class="ice"></div></div>`;
+    <div class="gift-rain" hidden>${Array.from({length:22},(_,i)=>`<i class="${i%2?'packet':''}" style="--x:${i*4.55}%;--time:${7+i%6}s;--delay:-${(i*3.79)%10}s"></i>`).join('')}</div>`;
 }
 let scene: HTMLElement | undefined;
-let onHome = false, inGame = false;
+let inGame = false;
 let timer: number | undefined;
 let song: HTMLAudioElement | undefined;
 let blocked = false;
 export let gameMusic = localStorage.getItem('ionStormGameMusic') === '1';
-let homeMusic = localStorage.getItem('ionStormHomeMusic') !== '0';
-export function toggleMusic(home: boolean) {
-  if (home) {
-    homeMusic = blocked || !homeMusic;
-    localStorage.setItem('ionStormHomeMusic', homeMusic ? '1' : '0');
-  } else {
-    gameMusic = !gameMusic;
-    localStorage.setItem('ionStormGameMusic', gameMusic ? '1' : '0');
-  }
+export function toggleMusic(_home: boolean) {
+  gameMusic = !gameMusic;
+  localStorage.setItem('ionStormGameMusic', gameMusic ? '1' : '0');
   blocked = false;
   tick();
 }
 function tick() {
-  const { clock, thaw, volume } = festivalTime(Date.now(), pack === 'spring');
+  const { clock, rain } = festivalTime(previewTime(), pack === 'spring');
   document.querySelectorAll<HTMLElement>('.flip-clock b').forEach((el,i) => {
     if (el.textContent === clock[i]) return;
     if (el.textContent) el.animate([{transform:'perspective(90px) rotateX(-88deg)'},{transform:'rotateX(0)'}], {duration:350});
     el.textContent = clock[i];
   });
-  const portrait = scene?.querySelector<HTMLElement>('.thaw');
-  if (portrait) {
-    portrait.hidden = thaw === null;
-    portrait.classList.toggle('frozen', thaw !== null && thaw < 1);
-    scene!.classList.toggle('thawing', thaw !== null);
-    portrait.style.setProperty('--melt', String(thaw ?? 0));
-  }
-  const play = pack === 'spring' && audio.enabled && (onHome ? homeMusic && volume !== null : inGame && gameMusic);
+  const gifts = scene?.querySelector<HTMLElement>('.gift-rain');
+  if (gifts) gifts.hidden = !rain;
+  const play = pack === 'spring' && audio.enabled && inGame && gameMusic;
   if (play) {
     song ??= new Audio(new URL('../../恭喜发财.mp3', import.meta.url).href);
     song.loop = true;
-    song.volume = onHome ? volume! : 1;
+    song.volume = 1;
     if (song.paused && !blocked) void song.play().catch(error => { blocked = error.name === 'NotAllowedError'; });
   } else song?.pause();
-  const button = document.querySelector<HTMLButtonElement>('#homeMusic');
-  if (button) {
-    button.hidden = volume === null;
-    button.disabled = !audio.enabled;
-    button.textContent = !audio.enabled ? '音效已关闭' : blocked || !homeMusic ? '播放《恭喜发财》' : '暂停《恭喜发财》';
-    button.onclick = () => toggleMusic(true);
-  }
 }
-document.addEventListener('pointerdown', event => {
-  if (blocked && !(event.target as Element).closest('#homeMusic')) {
-    blocked = false;
-    tick();
-  }
+document.addEventListener('pointerdown', () => {
+  if (blocked) { blocked = false; tick(); }
 });
-
-export function syncPack(home: boolean, gameId?: string, chat?: ChatMessage[]) {
-  onHome = home;
-  inGame = !!gameId;
-  receive(gameId, chat);
+export function syncPack(home: boolean, gameId?: string) {
+  inGame = !home && !!gameId;
   const animate = startScreenAnimationEnabled();
   const key = home && pack !== 'normal' ? pack + animate : '';
   if (scene?.dataset.key !== key) {
