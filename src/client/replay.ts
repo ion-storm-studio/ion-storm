@@ -1,8 +1,9 @@
-import { CARDS, FORMULA_HTML, LABELS } from "../shared/cards.js";
+import { compareHandCards,CARDS, FORMULA_HTML, LABELS } from "../shared/cards.js";
 import type { AnyGameState, CardInstance } from "../shared/types.js";
 import type { ResolvedCustomRules } from "../shared/custom-rules-types.js";
 import { escapeHtml } from "./dom.js";
 import { kindName, coloredIonStyle } from "./format.js";
+import {avatar} from './community.js';
 import { httpGet } from "./online.js";
 import { importReplay, validateFrames, type Frame } from "./replay-data.js";
 
@@ -20,12 +21,23 @@ function cards(game: AnyGameState, list: readonly (string | CardInstance)[]): st
   }).join("");
 }
 
-export function openReplay(accountId?: string): void {
+function handStacks(game:AnyGameState,hand:readonly (string|CardInstance)[]){
+  if('custom' in game||hand.some(c=>typeof c!=='string'))return cards(game,hand);
+  const counts=new Map<string,number>();
+  for(const id of hand as string[])counts.set(id,(counts.get(id)??0)+1);
+  return [...counts.keys()].sort(compareHandCards).map(id=>{
+    const count=counts.get(id)!;
+    if(count===1)return cards(game,[id]);
+    const layers=Array.from({length:Math.min(count-1,4)},(_,i)=>`<span class="stack-layer" style="--layer:${i+1}"></span>`).join('');
+    return `<div class="card-stack ${CARDS[id]?.kind??''}" style="--stack-size:${Math.min(count,5)}">${layers}${cards(game,[id]).replace('class="card ','class="card stack-top ').replace('<span class="formula"','<span class="stack-count">'+count+'×</span><span class="formula"')}</div>`;
+  }).join('');
+}
+export function openReplay(accountId:string|undefined,header:(status:string)=>string,navigate:(act:string)=>Promise<void>,drag:(root:HTMLElement)=>void): void {
   const root = document.createElement("dialog");
   root.className = "replay-view";
   root.setAttribute("aria-label", "对局回放器");
-  root.innerHTML = `<header><details open><summary>对局回放 <span id="rpProgress"></span></summary>
-    <div class="rp-panel panel">
+  const bar=header('<div class="topbar-status"><div class="status-menu"><button class="status-trigger" id="rpStatus"><span class="timer" id="rpActor">回放</span> ▾</button><div class="status-menu-popover" hidden><strong>回放</strong><div id="rpStats"></div></div></div></div>').replaceAll('data-act=', 'data-rp-act=');
+  root.innerHTML = `${bar}<div class="rp-panel panel"><b>对局回放　<span id="rpProgress"></span></b>
       <button class="btn" id="rpImport">导入对局记录</button><input hidden type="file" accept=".csv,text/csv" />
       <select id="rpCloud" aria-label="云端对局" hidden><option value="">选择云端对局</option></select>
       <small role="status"></small>
@@ -35,8 +47,8 @@ export function openReplay(accountId?: string): void {
         <input type="range" min="0" value="0" aria-label="回放进度" />
         <div><button class="btn" id="rpPrev">上一步</button><button class="btn primary" id="rpPlay">播放</button><button class="btn" id="rpNext">下一步</button></div>
       </fieldset><button class="btn" id="rpExit">退出回放</button>
-    </div></details></header>
-    <main></main><dialog class="rp-hand"><button class="btn">关闭</button><section></section></dialog>`;
+    </div>
+    <main class="layout playing"></main><dialog class="rp-hand"><button class="btn">关闭</button><section></section></dialog>`;
   document.body.append(root);
   const get = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
   const file = get<HTMLInputElement>("input[type=file]");
@@ -44,10 +56,22 @@ export function openReplay(accountId?: string): void {
   const mode = get<HTMLSelectElement>("#rpMode");
   const speed = get<HTMLSelectElement>("#rpSpeed");
   const range = get<HTMLInputElement>("input[type=range]");
-  const menu = get<HTMLDetailsElement>("details");
+  const menu=get('.rp-panel'),info=get('.status-menu-popover');
+  const trigger=get('[data-rp-act="open-replay"]');
+  const place=()=>{
+    const rect=trigger.getBoundingClientRect();
+    menu.style.top=(get('.topbar').offsetHeight+6)+'px';
+    menu.style.left=Math.max(0,Math.min(innerWidth-menu.offsetWidth,rect.right-menu.offsetWidth))+'px';
+  };
+  trigger.onclick=()=>{info.hidden=true;menu.hidden=!menu.hidden;place();};
+  get('#rpStatus').onclick=()=>{menu.hidden=true;info.hidden=!info.hidden;};
+  root.querySelectorAll<HTMLElement>('[data-rp-act]').forEach(el=>{
+    if(el!==trigger)el.onclick=()=>{root.close();void navigate(el.dataset.rpAct!);};
+  });
+  window.addEventListener('resize',place);
   const hand = get<HTMLDialogElement>(".rp-hand");
   const board = get("main");
-  const status = get("small");
+  const status = get('.rp-panel small');
   let frames: Frame[] = [];
   let index = 0, view = 0, inspecting = 0, request = 0;
   let playing = false, timer = 0, elapsed = 0, started = 0, rate = 1;
@@ -67,14 +91,15 @@ export function openReplay(accountId?: string): void {
       const p = game.players[i];
       const active = i === game.currentPlayer;
       const label = `<strong>${text(p.nickname)}</strong><small>手牌 ${p.hand.length} · 剩余 ${active ? game.actionPoints : 0} 步</small>`;
-      return `<div class="player ${active ? "active" : ""}">${player === p ? label : `<button data-peek="${i}">${label}</button><button class="btn" data-view="${i}">切换视角</button>`}</div>`;
+      return `<div class="player ${player===p?"self-player compact":""} ${active ? "active" : ""}">${avatar(p.nickname)}${player === p ? label : `<button data-peek="${i}">${label}</button><button class="btn" data-view="${i}">切换视角</button>`}</div>`;
     };
-    const chat = Array.isArray(game.chat) ? game.chat.at(-1) : undefined;
-    board.innerHTML = `<div class="rp-seats">${game.players.map((p,i) => p === player ? "" : seat(i)).join("")}</div>
-      <div class="rp-zones"><section class="panel"><h2>溶液区 · ${game.zones.solution.length} 张</h2><div class="rp-cards">${cards(game,game.zones.solution)}</div>
-      ${chat ? `<p>${text(chat.nickname)}：${text(chat.text)}</p>` : ""}</section>
-      <section class="panel"><h2>生成物区 · ${game.zones.products.length} 组</h2><div class="rp-cards">${game.zones.products.map(p => `<div class="rp-product"><strong>${text(p.label)}</strong><div class="rp-cards">${cards(game,p.cards)}</div></div>`).join("")}</div></section></div>
-      <footer class="panel"><div class="rp-seats">${seat(view)}</div><div class="rp-cards">${cards(game,player.hand)}</div></footer>`;
+    get('#rpActor').textContent=game.players[game.currentPlayer].nickname;
+    get('#rpStats').innerHTML=`<p>当前　${text(game.players[game.currentPlayer].nickname)}</p><p>出牌机会　${game.actionPoints}</p><p>牌库　${game.zones.drawPile?.length??0}</p><p>生成物　${game.zones.products.length}</p>`;
+    board.innerHTML = `<div class="rp-seats opponents-row">${game.players.map((p,i)=>p===player?'':seat(i)).join('')}</div>
+      <section class="board"><div class="zone panel"><div class="zone-head"><button class="btn" data-log>对局记录</button><h2>溶液区</h2><span>${game.zones.solution.length} 张离子</span></div><div class="rp-cards">${cards(game,game.zones.solution)}</div></div>
+      <div class="zone panel"><div class="zone-head"><h2>生成物区</h2><span>${game.zones.products.length} 组</span></div><div class="rp-cards">${game.zones.products.map(p=>`<div class="rp-product"><strong>${text(p.label)}</strong><div class="rp-cards">${cards(game,p.cards)}</div></div>`).join('')}</div></div></section>
+      <footer class="handbar hand-area"><div class="hand-head rp-seats">${seat(view)}</div><div class="rp-cards">${handStacks(game,player.hand)}</div></footer>`;
+    const log=root.querySelector('.log');if(log)log.innerHTML=game.log.map(text).join('<br>');
     get("#rpProgress").textContent = `${index+1} / ${frames.length}`;
     status.textContent = note || String(game.log[0] ?? "");
     range.value = String(index);
@@ -127,7 +152,12 @@ export function openReplay(accountId?: string): void {
     schedule();
   };
   board.onclick = event => {
-    menu.open = false;
+    menu.hidden=info.hidden=true;
+    if((event.target as Element).closest('[data-log]')){
+      const old=root.querySelector('.log-panel');if(old)return old.remove();
+      root.insertAdjacentHTML('beforeend',`<aside class="log-panel panel" id="gameLogPanel" role="dialog"><div class="modal-head"><b>对局记录</b><button class="btn">关闭</button></div><div class="log">${frames[index].game.log.map(text).join('<br>')}</div></aside>`);
+      get('.log-panel button').onclick=()=>get('.log-panel').remove();drag(root);
+    }
     const button = (event.target as Element).closest("button");
     if (button?.dataset.peek !== undefined) {
       inspecting = Number(button.dataset.peek);
@@ -139,8 +169,8 @@ export function openReplay(accountId?: string): void {
   };
   get(".rp-hand button").onclick = () => hand.close();
   get("#rpExit").onclick = () => root.close();
-  root.onclose = () => { pause(); request++; root.remove(); };
-  root.showModal();
+  root.onclose = () => { pause(); request++; window.removeEventListener('resize',place);root.remove(); };
+  root.showModal();place();
 
   async function load(source: Promise<Frame[]>) {
     const token = ++request;
@@ -153,7 +183,7 @@ export function openReplay(accountId?: string): void {
       frames = next;
       view = accountId ? Math.max(0, frames[0].game.players.findIndex(p => p.accountId === accountId)) : 0;
       range.max = String(frames.length-1);
-      seek(0);
+      seek(0);menu.hidden=true;
     } catch (error) {
       if (token !== request) return;
       cloud.value = "";

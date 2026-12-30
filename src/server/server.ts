@@ -91,6 +91,32 @@ app.use((req, res, next) => {
   return defaultJsonParser(req, res, next);
 });
 
+app.use('/api',async(req,res,next)=>{
+  try{
+    const actor=await authFromRequest(req);
+    if(actor?.superAdmin)await users.record(actor,req.method,'/api'+req.path,req.body);
+    next();
+  }catch{res.status(503).json({error:'操作日志写入失败'});}
+});
+app.post('/api/tutorial',async(req,res)=>{
+  const user=await authFromRequest(req);
+  if(!user)return res.status(401).json({error:'请先登录'});
+  try{res.json(await users.tutorial(user,req.body.stage,req.body.moves));}
+  catch(e){res.status(400).json({error:(e as Error).message});}
+});
+app.get('/api/audit',async(req,res)=>{
+  const u=await authFromRequest(req);
+  if(!u?.superAdmin)return res.status(403).json({error:'仅超级管理员可查阅'});
+  res.json(users.audit(u,Number(req.query.before)));
+});
+app.post('/api/appoint',async(req,res)=>{
+  const u=await authFromRequest(req);
+  if(!u?.superAdmin)return res.status(403).json({error:'仅超级管理员可任命'});
+  try{await users.appoint(u,String(req.body.userId));res.json({ok:true});}
+  catch(e){res.status(400).json({error:(e as Error).message});}
+});
+app.post('/api/local-action',(_req,res)=>res.json({ok:true}));
+
 app.post("/api/auth/register", async (req, res) => {
   try {
     enforceRegistrationRateLimit(req);
@@ -119,6 +145,7 @@ app.post("/api/auth/register", async (req, res) => {
 app.post("/api/auth/login", async (req, res) => {
   try {
     const result = await users.login(String(req.body?.username ?? ""), String(req.body?.password ?? ""));
+    await users.record(users.userById(result.user.id),'POST','/api/auth/login');
     res.json(result);
   } catch (error) {
     res.status(400).json({ error: error instanceof Error ? error.message : "登录失败" });
@@ -1171,6 +1198,7 @@ async function handleMessage(socket: WebSocket, message: ClientMessage): Promise
     const room = await mustRoom(message.code);
     const actor = await authFromToken(message.token);
     if (!actor) throw new Error("请先登录后加入联机房间");
+    await users.record(actor,'WS',message.type,{...message});
     const player = joinRoom(room, actor, message.playerId);
     markPlayerOnline(room, player.id);
     sockets.set(socket, { code: room.code, playerId: player.id });
@@ -1185,6 +1213,8 @@ async function handleMessage(socket: WebSocket, message: ClientMessage): Promise
   if (!socketMeta?.code || socketMeta.code !== message.code) throw new Error("WebSocket 未加入该房间");
   const room = await mustRoom(message.code);
   if (!room.players.some((player) => !player.bot && player.id === socketMeta.playerId)) throw new Error("WebSocket 席位不存在");
+  const owner=room.players.find(p=>p.id===socketMeta.playerId)?.accountId;
+  if(owner)await users.record(users.userById(owner),'WS',message.type,{...message});
   await store.touch(room.code);
   if ("playerId" in message && typeof message.playerId === "string") markPlayerOnline(room, message.playerId);
   if ("ownerId" in message && typeof message.ownerId === "string") markPlayerOnline(room, message.ownerId);

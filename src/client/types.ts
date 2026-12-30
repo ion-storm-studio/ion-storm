@@ -19,6 +19,7 @@ export type ClientGame = AnyGameState;
 // ---------------------------------------------------------------------------
 
 export type PublicUser = {
+  tutorial?: import('../shared/economy.js').Economy['tutorial'];
   au?: number;
   rating?: number;
   owned?: string[];
@@ -205,7 +206,7 @@ export type ProfileModal = { kind: "profile" };
 export type InviteModal = { kind: "invite"; fromSettings?: boolean };
 /** 激活码管理弹窗。原来是独立页面（renderActivationPage + /activation），和邀请码一起改成弹窗；fromSettings 同 InviteModal。 */
 export type ActivationModal = { kind: "activation"; fromSettings?: boolean };
-export type SettingsTab = "general" | "users" | "tickets";
+export type SettingsTab = "general" | "users" | "tickets" | "invite" | "shop" | "news" | "activation" | "presets" | "audit";
 export type ModalState = SetupModal | JoinModal | AuthModal | ActionChoiceModal | CreditsModal | LuckyModal | SettingsModal | LeaderboardModal | ProfileModal | InviteModal | ActivationModal | null;
 
 // ---------------------------------------------------------------------------

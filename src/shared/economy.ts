@@ -2,7 +2,12 @@ import { round, type Award } from './personal-score.js';
 
 export type Item = {id:string;name:string;price:number;type:'frame'|'back'|'color'|'title'|'cover';color?:string};
 export type Prize = {name:string;odds:number;amount?:number;pack?:string};
-export type Shop = {catalog:Item[];wheel:Prize[];spinCost:number;duplicate:number;revision:number};
+export type Wheel = {name:string;wheel:Prize[];spinCost:number;duplicate:number};
+export function wheels(shop:Shop):Wheel[]{
+  const {name='幸运转盘',spinCost,duplicate,wheel}=shop;
+  return [{name,spinCost,duplicate,wheel},...shop.extra??[]];
+}
+export type Shop = {name?:string;extra?:Wheel[];catalog:Item[];wheel:Prize[];spinCost:number;duplicate:number;revision:number};
 export const money = (n:number) => n.toFixed(2)+' mol Pt';
 export const catalog:Item[] = [
   {id:'corona', type:'frame', name:'日冕', price:120},
@@ -21,6 +26,8 @@ export const wheel:Prize[] = [
 ];
 export const defaultShop:Shop = {catalog,wheel,spinCost:20,duplicate:30,revision:0};
 export interface Economy {
+  history?:{at:number;points:number;rating:number}[];
+  tutorial?:{completed:number[];best:number;bonus:boolean};
   auCents?: number;
   rating?: number;
   owned?: string[];
@@ -36,12 +43,19 @@ export function balance(u: Account) {
   return u.auCents ?? Math.max(0, Math.round((u.points ?? 0) * 100));
 }
 export function wallet(u: Account) {
-  return {au:balance(u)/100, rating:u.rating ?? 1000, owned:u.owned ?? [], frame:u.frame, back:u.back};
+  return {tutorial:u.tutorial,au:balance(u)/100, rating:u.rating ?? 1000, owned:u.owned ?? [], frame:u.frame, back:u.back};
+}
+export function checkpoint(u:Account,at:number){
+  const list=u.history??=[];
+  const points=u.points??0,rating=u.rating??1000,last=list.at(-1);
+  if(!last||last.points!==points||last.rating!==rating) list.push({at,points,rating});
 }
 export function awardPlayer(u: Account, a: Award, won: boolean, now: number) {
+  checkpoint(u,now-1);
   u.auCents = balance(u) + Math.round(a.points * 100);
   u.points = round((u.points ?? 0) + a.points);
   u.rating = (u.rating ?? 1000) + a.delta;
+  checkpoint(u,now);
   u.gamesPlayed++;
   if (won) u.gamesWon++;
   u.recent = (u.recent ?? []).filter(m => m.at > now - 30 * 86400000);
@@ -61,11 +75,11 @@ export function publicStats(u: Account, now = Date.now()) {
   });
   periods.push({games:u.gamesPlayed,wins:u.gamesWon,points:u.points ?? 0});
   const best = Object.entries(u.mastery ?? {}).sort(([,a],[,b]) => b.wins / b.plays - a.wins / a.plays || b.plays - a.plays)[0];
-  return { periods, best:best && {card:best[0].slice(1), ...best[1]}, signature:u.signature, cover:u.cover,
+  return { history:u.history??[], periods, best:best && {card:best[0].slice(1), ...best[1]}, signature:u.signature, cover:u.cover,
     packs:(u.owned ?? []).filter(id=>id==='spring'||id==='midnight') };
 }
 export function trade(u: Account, body: Record<string,unknown>, random: (limit:number)=>number, shop:Shop = defaultShop) {
-  const {catalog,wheel,spinCost} = shop;
+  const {catalog} = shop;
   if (body.revision !== undefined && body.revision !== shop.revision) throw Error('商城已更新，请重新打开');
   const item = catalog.find(x=>x.id===body.id);
   const owned = u.owned ??= [];
@@ -74,6 +88,10 @@ export function trade(u: Account, body: Record<string,unknown>, random: (limit:n
     u.auCents = balance(u) - Math.round(price * 100);
   };
   if (body.action === 'spin') {
+    const selected=body.wheelIndex===undefined?0:Number(body.wheelIndex);
+    const config=wheels(shop)[selected];
+    if(!Number.isInteger(selected)||!config)throw Error('转盘不存在');
+    const {wheel,spinCost,duplicate}=config;
     pay(spinCost);
     let roll = random(wheel.reduce((sum,p)=>sum+p.odds,0));
     const index = wheel.findIndex(x=>(roll -= x.odds) < 0);
@@ -84,7 +102,7 @@ export function trade(u: Account, body: Record<string,unknown>, random: (limit:n
       owned.push(grant);
       return {index, message:catalog.find(x=>x.id===grant)?.name ?? prize.name};
     }
-    const amount = prize.amount ?? shop.duplicate;
+    const amount = prize.amount ?? duplicate;
     u.auCents = balance(u) + Math.round(amount * 100);
     return {index,message:money(amount)};
   }

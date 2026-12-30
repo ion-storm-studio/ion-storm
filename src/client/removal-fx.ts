@@ -36,6 +36,10 @@ export function drawReadyAt(): number {
   return burstUntil;
 }
 
+export function removalReadyAt(): number {
+  return Math.max(promptAfter, burstUntil);
+}
+
 export function flightDelay(index: number): number {
   return Math.min(Math.max(0, index) * 85, 360);
 }

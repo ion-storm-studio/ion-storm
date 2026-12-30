@@ -4339,19 +4339,13 @@ button:disabled {
 .lobby-tools>.account-menu>.btn:active {
   background:rgba(255,255,255,0.8);
 }
-/* 「联机游戏」只用略深的半透明底区分主次，同样是扁平的。
-   刻意写死颜色、不跟 --primary-theme-color 走：用户把主题色改成浅色时这个按钮会淡到看不出主次。 */
 .lobby-actions-row>.btn.primary {
-  color:#fff;
-  background:rgba(34,107,112,0.58);
-  border-color:rgba(255,255,255,0.5);
+  color:var(--primary-theme-contrast);
+  background:var(--primary-theme-color);
+  border-color:var(--primary-theme-color);
 }
-.lobby-actions-row>.btn.primary:hover {
-  background:rgba(34,107,112,0.72);
-}
-.lobby-actions-row>.btn.primary:active {
-  background:rgba(34,107,112,0.84);
-}
+.lobby-actions-row>.btn.primary:hover {filter:brightness(1.1)}
+.lobby-actions-row>.btn.primary:active {filter:brightness(.95)}
 /* 音效 / 排行榜 / 个人入口：同一组内横排、整体居中。 */
 .lobby-tools {
   width:100%;
@@ -4657,8 +4651,6 @@ body {
   width:100%; max-width:none;
   height:100dvh; max-height:none;
 }
-.replay-view header { display:flex; justify-content:center; padding:12px; background:var(--ui-surface); position:relative; z-index:2; }
-.replay-view summary { cursor:pointer; font-weight:650; border-radius:20px; padding:8px 18px; background:var(--primary-theme-color); color:var(--primary-theme-contrast,#fff); }
 .rp-panel {
   position:absolute; top:calc(100% - 4px); left:50%; transform:translateX(-50%);
   width:min(360px,96vw); max-height:calc(100dvh - 68px); overflow:auto;
@@ -4672,15 +4664,11 @@ body {
 .rp-panel input { width:100%; margin:0; accent-color:var(--primary-theme-color); }
 .rp-panel small { overflow-wrap:anywhere; max-height:5em; overflow:auto; color:var(--ui-muted); }
 .rp-panel small:empty { display:none; }
-.replay-view main { display:grid; grid-template-rows:auto minmax(160px,1fr) auto; gap:12px; padding:14px; min-width:0; min-height:0; overflow:auto; }
 .replay-view main:empty { display:none; }
 .rp-seats { justify-content:safe center; overflow:auto; }
 .rp-seats .player { flex:none; align-items:center; gap:10px; }
 .rp-seats [data-peek] { color:inherit; background:none; cursor:pointer; border:0; text-align:left; }
 .rp-seats strong { display:block; max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rp-zones { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; min-height:0; }
-.rp-zones section,.replay-view footer { padding:12px; min-width:0; overflow:auto; }
-.rp-zones h2,.rp-hand h2 { font-size:16px; margin:0 0 12px; }
 .rp-cards { flex-wrap:wrap; padding:5px; }
 .rp-cards .card { flex:none; }
 .rp-product { border:1px solid var(--ui-line); border-radius:6px; padding:5px; max-width:100%; overflow-wrap:anywhere; }
@@ -4693,4 +4681,105 @@ body {
   .replay-view main,.rp-zones { padding:5px; gap:6px; }
   .rp-zones section,.replay-view footer { padding:6px; }
   .rp-zones h2 { font-size:14px; }
+}
+
+.room-icons{display:flex;gap:4px;padding:6px 0;border-top:1px solid var(--ui-line)}
+.topbar .room-icons .btn{display:grid;flex:1;place-items:center;position:relative;padding:7px;min-width:34px}
+.room-icons svg{width:19px;height:19px}
+.room-icons svg+svg{width:12px;height:12px;position:absolute;top:0;right:1px;stroke-width:3}
+.player.seat-ready{outline:2px solid #22aa87;box-shadow:0 0 12px #22aa8760;background:color-mix(in srgb,#22aa87 14%,var(--ui-surface))!important}
+.settings-dialog .settings-tabs{flex-wrap:wrap}
+.status-menu-popover>.btn,.status-menu-popover .room-exit{width:100%}
+.topbar>.top-actions>.btn{padding:8px 9px;white-space:nowrap}
+@media(max-width:1250px){
+ .topbar>.top-actions{display:contents}
+ .topbar>.top-actions>.account-menu,.topbar>.top-actions>[data-act="open-auth"]{grid-column:3;grid-row:1;justify-self:end}
+ .topbar:has(>.top-actions){display:flex;flex-wrap:wrap;gap:5px;justify-content:center;padding:8px}
+ .topbar>.brand{margin-right:auto;max-width:42%}
+ .topbar>.top-actions>:last-child{order:-1;margin-left:auto}
+ .topbar>.brand{order:-2}
+ .topbar:has(>.top-actions):after{content:'';width:100%;order:-1;height:0}
+ .topbar>.topbar-status{position:absolute;left:50%;top:26px;transform:translate(-50%,-50%);max-width:42%}
+ .topbar .status-menu{min-width:0}
+ .topbar .status-trigger{max-width:100%;overflow:hidden}
+ .topbar .timer{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+ .topbar>.top-actions>.btn:not(:last-child){font-size:13px;padding:6px}
+}
+@media(max-width:620px){.topbar .brand h1,.topbar .brand p,.topbar .brand small{display:none}.topbar>.top-actions>.btn:not(:last-child){font-size:12px;padding:5px 3px}.topbar .account-chip{max-width:105px;overflow:hidden}.topbar .brand>div{display:none}}
+.lessons{line-height:1.65;overflow-wrap:anywhere}
+.lessons .entry strong{font-weight:500;color:var(--ui-muted)}
+.hall.community.sol-guide[open]{display:flex;flex-direction:column;height:min(92dvh,820px);gap:10px}
+.sol-guide output:empty{display:none}
+.sol-guide nav,.sol-guide .lessons p{margin:0}
+.sol-guide .lessons{display:flex;flex:1;flex-direction:column;gap:8px;min-height:0}
+.sol-table{container-type:size;flex:1;min-height:155px;overflow:auto}
+.sol-table table{width:100%;height:100%;border-collapse:collapse;font-size:clamp(10px,min(1.95cqw,4.6cqh),18px);line-height:1.05}
+.sol-table :is(th,td){padding:0;text-align:center;border:1px solid var(--ui-line);white-space:nowrap}
+.sol-table th{background:var(--ui-soft)}
+.sol-table td:not([data-kind=free]){background:color-mix(in srgb,var(--primary-theme-color) 17%,transparent);font-weight:700}
+.sol-table td[data-kind=gas]{background:#a879db40}
+@container (max-width:520px){
+  .sol-table table{font-size:clamp(10px,min(3.5cqw,4.5cqh),15px)}
+  .sol-table thead th span{display:inline-block;writing-mode:vertical-rl;margin-block:2px}
+  .sol-table thead th{padding:4px 0}
+}
+@media(max-height:540px),(max-width:650px){
+  .hall.community.sol-guide[open]{padding:8px;gap:5px;height:96dvh;max-height:96dvh}
+  .sol-guide nav{gap:4px}
+  .sol-guide .btn{padding:4px 6px;font-size:12px;min-height:26px}
+  .sol-guide .lessons p{font-size:12px;line-height:1.3}
+}
+.replay-view .rp-panel{z-index:8;transform:none;max-height:calc(100dvh - 100px)}
+.replay-view [hidden]{display:none!important}
+.replay-view .zone>.rp-cards{align-content:start;min-height:0;overflow:auto}
+.replay-view .rp-seats .self-player strong{display:inline}
+.replay-view .rp-seats .player{display:flex}
+.replay-view .rp-seats [data-peek]{font:inherit}
+.replay-view .status-menu-popover{padding:15px}
+.settings-pane .settings-inline{width:100%;max-width:100%;max-height:none;padding:0;background:transparent;border:none;overflow:auto}
+.settings-inline td{overflow-wrap:anywhere}
+.settings-pane .preset-settings{display:grid;gap:16px;min-width:0}
+.settings-pane .preset-settings>section{min-width:0}
+.topbar .brand .home-icon{display:grid;place-items:center;flex:none;width:34px;height:34px;padding:0;background:transparent;color:var(--ui-ink);border-color:transparent}
+.topbar .brand .home-icon:hover{background:var(--ui-soft);border-color:var(--ui-line)}
+.home-icon svg{width:20px;height:20px}
+.leaderboard-table .rank-profile{display:inline-flex;align-items:center;gap:9px;background:none;border:0;padding:3px 0;color:inherit;font:inherit;cursor:pointer}
+.rank-profile:hover,.rank-profile:hover strong{text-decoration:underline;text-underline-offset:3px}
+.tutorial-strip{display:flex;align-items:center;gap:10px;justify-content:space-between;margin-bottom:10px;padding-bottom:9px;border-bottom:1px solid var(--ui-line);line-height:1.6;font-size:14px}
+.tutorial-controls{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;flex-shrink:0;max-width:50%}
+.tutorial-controls .btn{padding:6px 10px;font-size:13px}
+.handbar .tutorial-target{outline:3px solid var(--primary-theme-color);outline-offset:2px;box-shadow:0 0 14px color-mix(in srgb,var(--primary-theme-color) 60%,transparent)}
+@media(max-width:760px){.tutorial-strip{display:block;font-size:13px}.tutorial-controls{max-width:none;margin-top:5px}.tutorial-controls .btn{font-size:12px;padding:5px 7px}.topbar .brand{gap:3px}}
+.layout.lesson-layout{grid-template-rows:auto minmax(0,1fr) auto auto}
+.lesson-layout .tutorial-strip{background:var(--ui-surface);border-left:3px solid var(--primary-theme-color);margin:0;padding:8px 13px}
+@media(max-width:760px){.lesson-layout .tutorial-strip{padding:6px 9px}.lesson-layout .tutorial-controls .btn{padding:4px 7px}}
+.lesson-layout .chemist-avatar{width:44px;height:44px;object-fit:cover;object-position:top;border-radius:8px}
+.lesson-dialogue{flex:1;overflow-wrap:anywhere}
+.lesson-layout .opponents-row>.player{min-width:0;max-width:250px;flex:1 1 0;padding:5px 8px;gap:0}
+.lesson-layout .opponents-row .player-main{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:6px;align-items:center}
+.lesson-layout .player-main .chemist-avatar{grid-row:1/3;margin:0;float:none}
+.lesson-layout .player-main small{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+@media(max-width:760px){
+  .lesson-layout .chemist-avatar{width:34px;height:34px}
+  .lesson-layout .tutorial-strip{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:5px 8px}
+  .lesson-layout .tutorial-controls{grid-column:1/-1;margin:0}
+}
+@media(max-height:710px) and (max-width:600px){
+  .lesson-layout.playing .handbar{height:auto;min-height:0;padding:4px}
+  .lesson-layout.playing .hand-layout,.lesson-layout.playing .hand-layout>.card-grid{height:100px;min-height:0}
+  .lesson-layout .tutorial-strip{font-size:12px;line-height:1.4}
+  .lesson-layout .opponents-row{gap:4px}
+  .lesson-layout .opponents-row>.player{padding:3px;min-height:0}
+  .lesson-layout .player-main small{font-size:10px}
+}
+@media(min-width:650px) and (max-height:520px){
+  .shell:has(.lesson-layout) .topbar:has(>.top-actions){flex-wrap:nowrap;gap:4px;padding:3px 5px}
+  .shell:has(.lesson-layout) .topbar:after,.shell:has(.lesson-layout) .brand>div{display:none}
+  .shell:has(.lesson-layout) .topbar>.topbar-status{position:static;transform:none;order:-1;max-width:16%}
+  .shell:has(.lesson-layout) .topbar>.top-actions>:last-child{order:1;max-width:120px}
+  .lesson-layout .chemist-avatar{width:32px;height:32px}
+  .lesson-layout .tutorial-strip{display:flex;align-items:center;font-size:12px;line-height:1.4;padding:4px 8px}
+  .lesson-layout .tutorial-controls{max-width:42%;margin:0}
+  .lesson-layout .tutorial-controls .btn{font-size:12px;padding:4px}
+  .lesson-layout .opponents-row>.player{min-height:0;padding:2px 5px}
 }

@@ -28,7 +28,7 @@ import type { ActivationCode, ActivationUsePolicy, DialogState, DuelLimitRule, I
 /**
  * 「邀请码」弹窗。入口是「设置 → 用户管理」工具条上的「邀请码」。
  */
-export function renderInviteModal(): string {
+export function renderInviteModal(inline = false): string {
   const currentUser = getBridge().currentUser();
   const inviteModalError = getBridge().inviteModalError();
   const invitations = getBridge().invitations();
@@ -49,6 +49,7 @@ export function renderInviteModal(): string {
           </table>
         </div>
       `;
+  if (inline) return body;
   return `
     <div class="modal-backdrop" data-backdrop-dismiss>
       <section class="modal panel invite-dialog" role="dialog" aria-modal="true" aria-labelledby="inviteTitle">
@@ -83,7 +84,7 @@ function renderInviteRow(invite: InvitationCode): string {
 }
 
 /** 「激活码」弹窗。原独立页面（renderActivationPage + /activation）搬过来，理由同 renderInviteModal。 */
-export function renderActivationModal(): string {
+export function renderActivationModal(inline = false): string {
   const currentUser = getBridge().currentUser();
   const activationModalError = getBridge().activationModalError();
   const activationCodes = getBridge().activationCodes();
@@ -104,6 +105,7 @@ export function renderActivationModal(): string {
           </table>
         </div>
       `;
+  if (inline) return body;
   return `
     <div class="modal-backdrop" data-backdrop-dismiss>
       <section class="modal panel activation-dialog" role="dialog" aria-modal="true" aria-labelledby="activationTitle">

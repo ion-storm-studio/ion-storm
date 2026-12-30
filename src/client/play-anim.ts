@@ -221,14 +221,14 @@ export type PlayGhost = {
  *   - 溶液区不存在 / 尺寸为 0（起始界面、非对局画面）；
  *   - 系统里开了「减少动态效果」（prefers-reduced-motion: reduce）。
  */
-export function startPlayGhost(origin: PlayOrigin | null | undefined): PlayGhost | undefined {
+export function startPlayGhost(origin: PlayOrigin | null | undefined, fromHand = true): PlayGhost | undefined {
   if (!origin) return undefined;
   const area = solutionAreaRect();
   if (!area || prefersReducedMotion()) return undefined;
 
   // 起点优先用当前 DOM 里的那张手牌：位置是最新的（手牌区可能被滚动过）。
   // 找不到（中间被整页重建掉了，比如「多条合法操作 → 弹窗 → 选中」这条路径）就用点牌时的快照。
-  const live = findLiveHandCard(origin);
+  const live = fromHand ? findLiveHandCard(origin) : undefined;
   const from = live ? toAnimRect(live.getBoundingClientRect()) : origin.rect;
   if (from.width <= 0 || from.height <= 0) return undefined;
 

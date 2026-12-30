@@ -1,3 +1,5 @@
+import {chemistAvatar,openGuide,Tutorial} from './guide.js';
+import {createElement, House, RefreshCw, Link2, UserPlus, Bot, Plus, Settings, Check} from 'lucide';
 import { checkDebugOwner, debugging } from './festival.js';
 import { apiFetch } from './mobile.js';
 import { avatar, openCommunity } from './community.js';
@@ -5,7 +7,7 @@ import "./styles.css";
 import "./festival.css";
 import './community.css';
 import {watchLobby,openHall,showNews,loginNotices} from './lobby.js';
-import {manageContent} from './manage-content.js';
+import {manageContent,auditPanel} from './manage-content.js';
 import { applyPack, selectPack, pack, subtitle as packSubtitle, syncPack } from './festival.js';
 import { openReplay } from "./replay.js";
 import { rankLegalActions } from "../shared/action-ranking.js";
@@ -95,7 +97,7 @@ import { ensureStartScreenBackground, resetStartScreenBackground } from "./start
 import { capturePlayOrigin, startPlayGhost, type PlayGhost, type PlayOrigin } from "./play-anim.js";
 import { attachSolutionMotion, primeSolutionLanding, releaseSolutionLanding } from "./physics.js";
 import { attachProductsMotion } from "./products-physics.js";
-import { attachRemovalFx, DRAW_FLIGHT_MS, drawReadyAt, flightDelay, resetRemovalFx, trackRemovalFx } from "./removal-fx.js";
+import { attachRemovalFx, DRAW_FLIGHT_MS, drawReadyAt, flightDelay, removalReadyAt, resetRemovalFx, trackRemovalFx } from "./removal-fx.js";
 import { bindModalDrag } from "./modal-drag.js";
 import { prepareHandInsertion } from "./hand-insert.js";
 import { attachTableFx, previewZones, resetTableFx, REVEAL_MS, trackTableFx } from "./table-fx.js";
@@ -552,6 +554,7 @@ const app = document.querySelector<HTMLDivElement>("#app")!;
 const WIN_MUSIC_CACHE_NAME = "ion-storm-win-music-v1";
 
 let game: ClientGame | undefined;
+let tutorial:Tutorial|undefined;
 let room: RoomSummary | undefined;
 let duelCooldownUntil = 0;
 let selfId = localStorage.getItem("ionStormPlayerId") ?? "";
@@ -597,12 +600,18 @@ let passwordConfirm: { action: ProtectedAction; error?: string } | null = null;
  */
 let modalDepth = 0;
 let accountMenuOpen = false;
-/** 「管理 ▾」下拉是否展开：顶栏右侧只留 用户 / 排行榜 / 设置，联机/建房操作全收进这个菜单。 */
-let topMenuOpen = false;
 /** 顶栏中间「倒计时 + ▾」那个状态下拉是否展开：原来平铺的那一排状态胶囊全收在它里面。 */
 let statusMenuOpen = false;
 // 设置弹窗的当前页签。原来的「用户管理」「工单管理」独立页面已并入设置弹窗，靠这个变量切换内容。
 let currentSettingsTab: SettingsTab = "general";
+let presetEditor: Extract<DialogState,{kind:'custom-presets'}> = {kind:'custom-presets'};
+function adminPane(tab:SettingsTab){
+  if(!currentUser?.superAdmin)return '';
+  if(tab==='invite')return renderInviteModal(true);
+  if(tab==='activation')return renderActivationModal(true);
+  if(tab==='presets')return renderCustomPresetsDialog(presetEditor);
+  return `<div class="hall community settings-inline" data-admin-pane="${tab}"></div>`;
+}
 // 主题色是纯本地偏好：只写 CSS 变量，不参与任何服务端状态，也不进入 render 快照。
 // 默认色 DEFAULT_THEME_COLOR 已搬到 format.ts（settings.ts 也要用，见那边的说明）。
 let themeColor = normalizeThemeColor(localStorage.getItem("ionStormThemeColor") ?? "");
@@ -857,13 +866,9 @@ applyPack();
 applyThemeColor(themeColor, false);
 render();
 void refreshAuth(true);
-// 顶栏两个下拉（中间「对局状态」/ 右侧「管理」）：点菜单外面任何地方都收起。
-// 菜单自己的按钮在 bind() 里单独处理（点完一项就收），触发按钮本身在 .status-menu / .top-menu
-// 里面，所以这里放行、交给对应的 toggle-* 自己翻转。
 document.addEventListener("click", (event) => {
   const target = event.target as Element | null;
-  if (topMenuOpen && !target?.closest?.(".top-menu")) topMenuOpen = false;
-  else if (statusMenuOpen && !target?.closest?.(".status-menu")) statusMenuOpen = false;
+  if (statusMenuOpen && !target?.closest?.(".status-menu")) statusMenuOpen = false;
   else return;
   render();
 });
@@ -1100,7 +1105,8 @@ function render(): void {
   const dialogLayer = renderDialog();
   const passwordLayer = renderPasswordConfirm();
   const exchangeLayer = renderOpeningExchangeModal();
-  const winLayer = previewZones() ? "" : renderWinModal();
+  const winLayer = tutorial || previewZones() ? "" : renderWinModal();
+  const previousPane=app.querySelector<HTMLElement>('[data-admin-pane]');
   app.innerHTML = `
     <div class="shell ${requestNotice ? "has-request-notice" : ""}${startScreen ? " start-screen" : ""}">
       ${startScreen
@@ -1113,8 +1119,8 @@ function render(): void {
                </div>
                <div class="lobby-actions-row">
                  <button class="btn" data-act="open-local">本地游戏</button>
-                 <button class="btn primary" data-act="open-online">联机游戏</button>
-                 <button class="btn" data-act="open-lucky">今日公告</button>
+                 <button class="btn primary" data-act="open-online">联机大厅</button>
+                 <button class="btn" data-act="open-guide">新手指南</button>
                  <button class="btn" data-act="open-replay">对局回放</button>
                </div>
              </div>
@@ -1125,23 +1131,12 @@ function render(): void {
              ${renderAccountControls({ menuOnly: true })}
            </div>
          </div>`
-      : `<header class="topbar">
-        <div class="brand">
-          <button class="mark" type="button" data-act="open-lucky" aria-label="查看今日幸运值">Ion</button>
-          <div><h1>离子风暴</h1>${packSubtitle()}</div>
-        </div>
-        ${renderTopbarStatus()}
-        <div class="top-actions">
-          ${renderAccountControls()}
-          <button class="btn" data-act="open-settings">设置</button>
-          <button class="btn" data-act="open-replay">对局回放</button>
-          ${renderGameActions()}
-        </div>
-      </header>`}
+      : gameHeader(renderTopbarStatus())}
       ${requestNotice}
-      <main class="layout${game?.status === "playing" ? " playing" : ""}">
+      <main class="layout${tutorial?" lesson-layout":""}${tutorial || game?.status === "playing" ? " playing" : ""}">
         ${renderOpponentSeats()}
         ${renderBoard()}
+        ${tutorial?.render(describeAction)??''}
         ${renderHandbar()}
       </main>
       ${renderDrawAnimations()}
@@ -1176,9 +1171,16 @@ function render(): void {
   syncPack(startScreen, game?.id);
   scheduleLocalOpeningExchange();
   bind();
+  const pane=app.querySelector<HTMLElement>('[data-admin-pane]');
+  if(pane && currentUser?.superAdmin){
+    if(previousPane && previousPane.dataset.adminPane===pane.dataset.adminPane) pane.replaceWith(previousPane);
+    else if(currentSettingsTab==='audit')void auditPanel(pane,currentUser.id);
+    else void manageContent(pane,currentSettingsTab==='news');
+  }
   renderTimer();
   restoreInteractionSnapshot(interaction);
   bindModalDrag(app, game?.revision);
+  if(logOpen)bindLogDrag(app);
   const toggleLog = app.querySelector<HTMLButtonElement>("#gameLogToggle");
   const closeLog = () => {
     logOpen = false;
@@ -1199,8 +1201,8 @@ function render(): void {
   attachTableFx(render);
   // 飞牌动画的终点：新 DOM 已经落地（含滚动位置恢复）才量 DOM 矩形，量完把 --dx/--dy 写回飞牌。
   applyDrawAnimationTargets();
-  maybeRunBot();
-  scheduleAdvancedAiCalculation();
+  if(!tutorial) maybeRunBot();
+  if(!tutorial) scheduleAdvancedAiCalculation();
 }
 
 function renderRulesEditorPreservingScroll(): void {
@@ -1505,9 +1507,9 @@ function selfSeatOf(seats: SeatView[]): SeatView | undefined {
  */
 function renderSeatCard(seat: SeatView, index: number, options: { self?: boolean } = {}): string {
   const account = seat.bot ? undefined : seat.accountId ?? seat.profile?.accountId;
-  const icon = avatar(seat.nickname,account === currentUser?.id && currentUser ? currentUser.frame : seat.profile?.frame);
+  const icon = tutorial && !options.self ? chemistAvatar(seat.nickname) : avatar(seat.nickname,account === currentUser?.id && currentUser ? currentUser.frame : seat.profile?.frame);
   const face = account ? `<button class="seat-face" data-act="community-home" data-account="${escapeAttr(account)}" aria-label="查看 ${escapeAttr(seat.nickname)} 的个人主页">${icon}</button>` : icon;
-  const terminal = game?.status === "ended";
+  const terminal = !tutorial && game?.status === "ended";
   const viewedSeat = terminal ? visibleSeat() : undefined;
   const active = terminal ? viewedSeat?.id === seat.id : Boolean(game && index === game.currentPlayer);
   const handCount = "hand" in seat ? seat.hand.length : seat.handCount;
@@ -1515,7 +1517,7 @@ function renderSeatCard(seat: SeatView, index: number, options: { self?: boolean
   const steps = active ? game?.actionPoints ?? 0 : draw?.turnSeat === index && !draw.turnExhausted ? Math.max(0, (draw.turnActionPoints ?? 1) - 1) : 0;
   const handInfo = `手牌 ${handCount}${game?.status === "playing" ? ` · 剩余 ${steps} 步` : ""}`;
   const automatic = Boolean(seat.bot);
-  const status = automatic ? "机器人" : seat.online ? "在线" : "离线";
+  const status = tutorial ? "教学对手" : automatic ? "机器人" : seat.online ? "在线" : "离线";
   const readyToStart =
     ("readyToStart" in seat && Boolean(seat.readyToStart)) ||
     Boolean(room?.players.find((member) => member.id === seat.id)?.readyToStart);
@@ -1545,12 +1547,12 @@ function renderSeatCard(seat: SeatView, index: number, options: { self?: boolean
   // 托管 / 退出按钮只在联机房间里才渲染，内联在右端、不额外占行。
   // 终局仍然带 data-seat-id：点它能看自己的手牌（renderHandbar 的终局提示依赖这个）。
   if (options.self) {
-    const selfTools = `${canCancelAutoplay ? `<button class="player-kick" data-act="cancel-autoplay">取消托管</button>` : ""}${canLeave ? `<button class="player-kick" data-act="leave-room" aria-label="退出房间">退出</button>` : ""}`;
-    return `<div class="player self-player compact ${active ? "active" : ""} ${terminal ? "selectable" : ""} ${isSeatAnimating(seat.id) ? "drawing" : ""}" data-seat="${escapeAttr(seat.id)}" ${terminal ? `data-seat-id="${escapeAttr(seat.id)}"` : ""}>
+    const selfTools = `${renderReadyButton()}${canCancelAutoplay ? `<button class="player-kick" data-act="cancel-autoplay">取消托管</button>` : ""}${canLeave ? `<button class="player-kick" data-act="leave-room" aria-label="退出房间">退出</button>` : ""}`;
+    return `<div class="player ${showReady && readyToStart && !automatic?"seat-ready":""} self-player compact ${active ? "active" : ""} ${terminal ? "selectable" : ""} ${isSeatAnimating(seat.id) ? "drawing" : ""}" data-seat="${escapeAttr(seat.id)}" ${terminal ? `data-seat-id="${escapeAttr(seat.id)}"` : ""}>
                     ${face}${renderPlayerName(seat)}<span class="self-meta">${handInfo}${points}</span>${selfTools ? `<span class="player-tools">${selfTools}</span>` : ""}
                   </div>`;
   }
-  return `<div class="player ${active ? "active" : ""} ${terminal ? "selectable" : ""} ${isSeatAnimating(seat.id) ? "drawing" : ""}" data-seat="${escapeAttr(seat.id)}" ${terminal ? `data-seat-id="${escapeAttr(seat.id)}"` : ""}>
+  return `<div class="player ${showReady && readyToStart && !automatic?"seat-ready":""} ${active ? "active" : ""} ${terminal ? "selectable" : ""} ${isSeatAnimating(seat.id) ? "drawing" : ""}" data-seat="${escapeAttr(seat.id)}" ${terminal ? `data-seat-id="${escapeAttr(seat.id)}"` : ""}>
                     <div class="player-main">${face}${renderPlayerName(seat)}${roleBadges ? `<span class="${roleBadgeClass}">${roleBadges}</span>` : ""}${subtitle ? `<br><small class="user-title">${escapeHtml(subtitle)}</small>` : ""}<br><small>${handInfo} · ${status}${ready}${points}${seat.forcedAutoplay ? " · 托管" : ""}</small></div>
                     <div class="player-tools">${canCancelAutoplay ? `<button class="player-kick" data-act="cancel-autoplay">取消托管</button>` : ""}${canKick ? `<button class="player-kick" data-act="kick-room-player" data-player-id="${escapeAttr(seat.id)}" aria-label="移出 ${escapeAttr(seat.nickname)}">移出</button>` : ""}${canLeave ? `<button class="player-kick" data-act="leave-room" aria-label="退出房间">退出</button>` : ""}</div>
                   </div>`;
@@ -1625,6 +1627,12 @@ function bindLogDrag(root: HTMLElement): void {
   const handle = panel?.querySelector<HTMLElement>(".modal-head");
   if (!panel || !handle || handle.dataset.dragBound) return;
   handle.dataset.dragBound = "true";
+  const floor = () => (root.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0)+8;
+  const place = () => {
+    panel.style.maxHeight = Math.max(0,innerHeight-floor()-8)+'px';
+    panel.style.top = Math.max(floor(),Math.min(panel.getBoundingClientRect().top,innerHeight-panel.offsetHeight-8))+'px';
+  };
+  place();
   let startX = 0;
   let startY = 0;
   let originX = 0;
@@ -1639,9 +1647,9 @@ function bindLogDrag(root: HTMLElement): void {
     handle.setPointerCapture(event.pointerId);
     handle.onpointermove = (move) => {
       const maxX = Math.max(8, innerWidth - panel.offsetWidth - 8);
-      const maxY = Math.max(8, innerHeight - panel.offsetHeight - 8);
+      const maxY = Math.max(floor(), innerHeight - panel.offsetHeight - 8);
       panel.style.left = `${Math.min(maxX, Math.max(8, originX + move.clientX - startX))}px`;
-      panel.style.top = `${Math.min(maxY, Math.max(8, originY + move.clientY - startY))}px`;
+      panel.style.top = `${Math.min(maxY, Math.max(floor(), originY + move.clientY - startY))}px`;
     };
     handle.onlostpointercapture = () => {
       handle.onpointermove = null;
@@ -1662,15 +1670,24 @@ function statusChip(label: string, options: { primary?: boolean; value?: string 
     : `<span class="${cls}">${text}<strong class="status-chip-value">${options.value}</strong></span>`;
 }
 
-/**
- * 顶栏中列的「倒计时 + ▾」触发器，以及它的下拉。
- *
- * 原来倒计时下面还平铺着一整排状态胶囊（房间码 / 进行中 / 当前 / 出牌机会 / 牌库 / 生成物 …），
- * 窗口一窄就折行、或者被横向裁掉。现在那一排整条收进这个下拉：顶栏中列只剩倒计时一个胶囊，
- * 一行三个格子（Logo / 触发器 / 按钮组）在任何宽度下都排得下。
- * 触发器本身是倒计时胶囊（最显眼、每秒都在动），右边跟一个倒三角提示可展开。
- * 既没有房间也没有对局时（起始 / 建房设置界面）不给空菜单，只把胶囊本身渲染出来。
- */
+/** 实战与回放共用导航，状态菜单由各自的对局提供。 */
+function gameHeader(status:string){return `<header class="topbar">
+        <div class="brand">
+          <button class="mark" type="button" data-act="open-lucky" aria-label="查看今日幸运值">Ion</button>
+          <div><h1>离子风暴</h1>${packSubtitle()}</div>
+          <button class="btn home-icon" data-act="go-home" title="回到首页" aria-label="回到首页">${createElement(House).outerHTML}</button>
+        </div>
+        ${status}
+        <div class="top-actions">
+          <button class="btn" data-act="open-local">本地游戏</button>
+          <button class="btn" data-act="open-online">联机大厅</button>
+          <button class="btn" data-act="open-leaderboard">排行榜</button>
+          <button class="btn" data-act="open-settings">设置</button>
+          <button class="btn" data-act="open-replay">对局回放</button>
+          ${renderAccountControls({menuOnly:true})}
+        </div>
+      </header>`;}
+
 function renderTopbarStatus(): string {
   const rows = renderGameStatus();
   const timer = `<span id="timer" class="timer"><strong>--</strong><span>当前回合</span></span>`;
@@ -1678,7 +1695,7 @@ function renderTopbarStatus(): string {
   return `<div class="topbar-status">
           <div class="status-menu">
             <button class="status-trigger${statusMenuOpen ? " is-open" : ""}" data-act="toggle-status-menu" aria-haspopup="menu" aria-expanded="${statusMenuOpen}" aria-label="对局状态">${timer}<span class="top-menu-caret" aria-hidden="true">▾</span></button>
-            ${statusMenuOpen ? `<div class="status-menu-popover" role="menu">${rows}</div>` : ""}
+            ${statusMenuOpen ? `<div class="status-menu-popover" role="menu">${rows}${renderGameActionButtons()}</div>` : ""}
           </div>
         </div>`;
 }
@@ -1746,39 +1763,9 @@ function roomLobbyCounts(): { humanCount: number; readyPlayers: number } {
   };
 }
 
-/**
- * 顶栏右侧的「管理 ▾」下拉。原来贴在那条状态栏右端的按钮（退出 / 查看规则设置 / 添加机器人 /
- * 编辑房间 / 复制链接 / 刷新 / AI 建议 / 导出日志 / 确认开始）整组收进这个菜单，
- * 顶栏只留 用户 / 排行榜 / 设置 三个按钮 + 这个菜单入口，窄屏不会再被挤成一排小字。
- * 所有 data-act 原样保留：bind() 每次渲染后按选择器重新绑定，所以按钮换了位置照样能点。
- * 既没有房间也没有对局时返回空串（起始界面的三个入口在 .lobby-actions-row 里）。
- * 触发按钮里「管理」/ 竖线 / ▾ 是三个 span：CSS 用 flex + gap 让它们居中对齐（竖线和 ▾ 都是装饰，
- * aria-hidden）。展开时按钮多一个 .is-open，CSS 只靠它把 ▾ 平滑转 180°（不读 aria-expanded，样式和语义分开）。
- */
-function renderGameActions(): string {
-  const buttons = renderGameActionButtons();
-  if (!buttons) return "";
-  return `<div class="top-menu">
-          <button class="btn top-menu-trigger${topMenuOpen ? " is-open" : ""}" data-act="toggle-top-menu" aria-haspopup="menu" aria-expanded="${topMenuOpen}"><span>管理</span><span class="top-menu-sep" aria-hidden="true"></span><span class="top-menu-caret" aria-hidden="true">▾</span></button>
-          ${topMenuOpen ? `<div class="top-menu-popover" role="menu">${buttons}</div>` : ""}
-        </div>`;
-}
-
-/**
- * 「管理」下拉里的按钮：常用操作在前，退出 / 解散这类破坏性操作放最后并单独包一层
- * .top-menu-danger（CSS 用它画那条分割线 + 红字）。
- */
-function renderGameActionButtons(): string {
-  if (!room) {
-    if (!game) return "";
-    const buttons: string[] = [];
-    if (isCustomGame(game)) buttons.push(`<button class="btn" data-act="view-room-rules">查看规则设置</button>`);
-    buttons.push(renderAdvancedAiButton());
-    if (game.status === "ended") buttons.push(`<button class="btn" data-act="export-game-log">导出日志</button>`);
-    buttons.push(`<div class="top-menu-danger"><button class="player-kick room-exit" data-act="leave-room">退出</button></div>`);
-    return buttons.join("");
-  }
-  const { humanCount } = roomLobbyCounts();
+let copiedUntil=0;
+function renderReadyButton(){
+  if(!room || !['lobby','ended'].includes(room.status)) return '';
   const canConfirm = room.players.length === room.capacity && room.players.length >= 2 && (room.status === "lobby" || room.status === "ended");
   const selfReady = Boolean(room.players.find((p) => p.id === selfId)?.readyToStart);
   const customRulesLocallyReady = room.rulesetMode !== "custom"
@@ -1795,27 +1782,36 @@ function renderGameActionButtons(): string {
           ? "再来一局"
           : "确认开始";
   const startButtonEnabled = canConfirm && customRulesLocallyReady && !selfReady && !duelRematchBlocked;
-  // 房主、或房里只剩自己一个真人：按钮语义变成「解散房间」——服务端会把房间整个删掉并释放房间码。
-  // 其余玩家在大厅里是「退出房间」；对局进行中仍按既有策略拦住（bind 里 leave-room 有同一道守卫）。
+  return duelRematchBlocked ? `<span class="muted">房主当前没有决斗额度，无法再来一局</span>` : `<button class="btn primary" data-act="start-online" ${startButtonEnabled ? "" : "disabled"}>${startButtonLabel}</button>`;
+}
+function renderGameActionButtons(): string {
+  if(tutorial)return '<button class="btn" data-act="tutorial-menu">返回指南</button>';
+  if (!room) {
+    if (!game) return "";
+    const buttons: string[] = [];
+    if (isCustomGame(game)) buttons.push(`<button class="btn" data-act="view-room-rules">查看规则设置</button>`);
+    buttons.push(renderAdvancedAiButton());
+    if (game.status === "ended") buttons.push(`<button class="btn" data-act="export-game-log">导出日志</button>`);
+    buttons.push(`<div class="top-menu-danger"><button class="player-kick room-exit" data-act="leave-room">退出</button></div>`);
+    return buttons.join("");
+  }
+  const { humanCount } = roomLobbyCounts();
   const canDisband = Boolean(currentUser && (currentUser.id === room.creatorAccountId || humanCount <= 1));
   const leaveHint = !canDisband && isOnlineGameRunning() ? "对局进行中，无法退出房间" : "";
+  const host = currentUser?.id===room.creatorAccountId;
+  const idle = ['lobby','ended'].includes(room.status);
+  const icon = (act:string,label:string,glyph:typeof Bot,disabled=false) =>
+    `<button class="btn" data-act="${act}" aria-label="${label}" title="${label}" ${disabled?'disabled':''}>${createElement(glyph).outerHTML}${glyph===Bot?createElement(Plus).outerHTML:''}</button>`;
   return [
-    renderRefreshButton(),
-    `<button class="btn" data-act="copy-room-link">复制链接</button>`,
-    currentUser?.id===room.creatorAccountId ? '<button class="btn" data-act="invite-friends">邀请好友</button>' : '',
+    '<div class="room-icons">',icon('refresh-state','刷新',RefreshCw,refreshPending),
+    icon('copy-room-link','复制链接',Date.now()<copiedUntil?Check:Link2),icon('invite-friends','邀请好友',UserPlus,!host||!idle),
+    icon('add-online-bot','添加机器人',Bot,!idle||!!room.duelMode||room.rulesetMode==='custom'||room.players.length>=room.capacity),
+    icon('edit-room','编辑房间',Settings,!host||!!room.duelMode||!idle),'</div>',
     room.rulesetMode === "custom" ? `<button class="btn" data-act="view-room-rules">查看房间设置</button>` : "",
-    room.duelMode || room.rulesetMode === "custom" ? "" : `<button class="btn" data-act="add-online-bot" ${currentUser && (room.status === "lobby" || room.status === "ended") && room.players.length < room.capacity ? "" : "disabled"}>添加机器人</button>`,
-    currentUser?.id === room.creatorAccountId && !room.duelMode ? `<button class="btn room-edit-trigger" data-act="edit-room">编辑房间</button>` : "",
     renderAdvancedAiButton(),
     game?.status === "ended" ? `<button class="btn" data-act="export-game-log">导出日志</button>` : "",
-    duelRematchBlocked ? `<span class="muted">房主当前没有决斗额度，无法再来一局</span>` : `<button class="btn primary" data-act="start-online" ${startButtonEnabled ? "" : "disabled"}>${startButtonLabel}</button>`,
     `<div class="top-menu-danger"><button class="btn danger room-exit" data-act="${canDisband ? "disband-room" : "leave-room"}"${leaveHint ? ` disabled title="${leaveHint}"` : ""}>${canDisband ? "解散房间" : "退出房间"}</button></div>`,
   ].join("");
-}
-
-function renderRefreshButton(): string {
-  if (mode !== "online" || !room) return "";
-  return `<button class="btn" data-act="refresh-state" ${refreshPending ? "disabled" : ""}>${refreshPending ? "同步中…" : "刷新"}</button>`;
 }
 
 function isCardWarRoom(target: RoomSummary): boolean {
@@ -1908,7 +1904,7 @@ function renderEnoughControls(): string {
 
 function renderHandbar(): string {
   const player = game ? visibleSeat() : undefined;
-  const terminal = game?.status === "ended";
+  const terminal = !tutorial && game?.status === "ended";
   // 合法操作栏整块下线（待重新设计）：actionsForDisplay / actionsForPlayer / describeAction /
   // legalActionHeading / bind() 里的 [data-action-index] 绑定都还在，重新设计时把那个面板接回来即可。
   const handCards = player?.hand ?? [];
@@ -1923,7 +1919,7 @@ function renderHandbar(): string {
   // 可反应高亮：只高亮「打出去会和溶液区 / 生成物区反应」的牌（见 reactiveHandCards）。
   // 设置开关关掉时 reactive 为 undefined，下面两次渲染都不会带这个类，也就不去算合法操作。
   const reactive = player && legalHighlightEnabled() ? reactiveHandCards(player.id, player.hand) : undefined;
-  const reactiveClass = (id: CardId): string => (reactive?.has(id) ? "card-playable-highlight" : "");
+  const reactiveClass = (id: CardId): string => tutorial?.hint && !tutorial.locked && actionMatchesCard(tutorial.hint,id) ? "tutorial-target" : (reactive?.has(id) ? "card-playable-highlight" : "");
   // 热座交接只更新手牌归属说明，不改变座位顺序或标题栏高度。
   const selfSeat = renderSelfSeat();
   const viewedName = player ? player.profile?.nickname ?? player.nickname : "";
@@ -1936,7 +1932,7 @@ function renderHandbar(): string {
   return `
     <footer class="handbar hand-area ${player && isSeatAnimating(player.id) ? "dealing" : ""}">
       ${head}
-      <div class="hand-layout"${previewZones() ? " inert" : ""}>
+      <div class="hand-layout"${tutorial?.locked || previewZones() ? " inert" : ""}>
         <div>
           <div class="card-grid">
             ${stackGroups
@@ -2133,7 +2129,7 @@ function renderProducts(products: readonly ProductGroupView[]): string {
 function renderModal(): string {
   if (!modal) return "";
   if (modal.kind === "settings") {
-    return renderSettingsModal();
+    return renderSettingsModal(adminPane);
   }
   if (modal.kind === "leaderboard") {
     return renderLeaderboardModal();
@@ -2177,9 +2173,9 @@ function renderModal(): string {
         <section class="modal panel credits-dialog" role="dialog" aria-modal="true" aria-labelledby="creditsTitle">
           <div class="modal-head"><h2 id="creditsTitle">项目信息</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
           <div class="credits-list">
-            <div class="credits-row"><strong>项目版本</strong><span>离子风暴开源版 v1.1.2</span></div>
+            <div class="credits-row"><strong>项目版本</strong><span>离子风暴开源版 v1.1.3</span></div>
             <div class="credits-row"><strong>技术栈</strong><span>TypeScript、Vite、Node.js、Cloudflare Workers</span></div>
-            <strong class="credits-signature">最后更新日期（UTC+8）：2026-12-28 · v1.1.2</strong>
+            <strong class="credits-signature">最后更新日期（UTC+8）：2026-12-30 · v1.1.3</strong>
           </div>
         </section>
       </div>
@@ -2382,8 +2378,8 @@ function renderLeaderboardRow(entry: LeaderboardEntry, current: boolean): string
   return `
     <tr class="${current ? "leaderboard-self" : ""}">
       <td><strong>${entry.rank}</strong></td>
-      <td><strong class="nickname-text" style="--nickname-color:${escapeAttr(entry.nicknameColor)}">${escapeHtml(entry.nickname)}</strong></td>
-      <td><span class="username-text">@${escapeHtml(entry.username)}</span></td>
+      <td><button class="rank-profile" data-act="community-home" data-account="${escapeAttr(entry.id)}">${avatar(entry.nickname,entry.frame)}<strong class="nickname-text" style="--nickname-color:${escapeAttr(entry.nicknameColor)}">${escapeHtml(entry.nickname)}</strong></button></td>
+      <td><button class="rank-profile username-text" data-act="community-home" data-account="${escapeAttr(entry.id)}">@${escapeHtml(entry.username)}</button></td>
       <td>${entry.points}</td>
       <td>${entry.gamesWon}/${entry.gamesPlayed}</td>
       <td>${formatWinRate(entry.winRate)}</td>
@@ -2406,7 +2402,6 @@ function renderDialog(): string {
   if (dialog.kind === "redeem-activation") return renderRedeemActivationDialog(dialog);
   if (dialog.kind === "redeem-activation-custom") return renderRedeemActivationCustomDialog(dialog);
   if (dialog.kind === "permissions") return renderPermissionsDialog(dialog);
-  if (dialog.kind === "custom-presets") return renderCustomPresetsDialog(dialog);
   if (dialog.kind === "tax-settings") return renderTaxSettingsDialog(dialog);
   if (dialog.kind === "request") return renderRequestDialog(dialog);
   if (dialog.kind === "review-ticket") return renderReviewTicketDialog(dialog);
@@ -2619,6 +2614,12 @@ function bindCardSizeResize(): void {
   if (cardSizeResizeBound) return;
   cardSizeResizeBound = true;
   window.addEventListener("resize", handleCardSizeResize);
+  window.addEventListener('resize',()=>{
+    document.querySelectorAll<HTMLElement>('.log-panel').forEach(p=>{
+      const floor=(p.closest('.shell,.replay-view')?.querySelector('.topbar')?.getBoundingClientRect().bottom??0)+8;
+      p.style.top=Math.max(floor,p.getBoundingClientRect().top)+'px';p.style.maxHeight=Math.max(0,innerHeight-floor-8)+'px';
+    });
+  });
 }
 
 function bind(): void {
@@ -2667,15 +2668,7 @@ function bind(): void {
   document.querySelectorAll<HTMLElement>("[data-act]").forEach((el) => {
     el.addEventListener('click', e=>{ if (el.dataset.act === 'community-home') e.stopPropagation(); void handleAct(el.dataset.act!,el); });
   });
-  // 「管理 ▾」下拉：点菜单里的任意一项都收起菜单。项目自己的处理已经同步跑过（多数会自己 render 一次），
-  // 这里补一次渲染，保证「复制链接」「导出日志」这种不重渲染的操作也能把菜单收掉。
-  document.querySelectorAll<HTMLElement>(".top-menu-popover").forEach((popover) => {
-    popover.addEventListener("click", () => {
-      if (!topMenuOpen) return;
-      topMenuOpen = false;
-      render();
-    });
-  });
+
   // 点击弹窗外的遮罩即关闭。必须判定 event.target 就是遮罩本身：如果直接给遮罩加
   // data-act，弹窗内部的点击会冒泡上来，导致点「切换注册」「提交」等按钮时弹窗被关掉。
   document.querySelectorAll<HTMLElement>("[data-backdrop-dismiss]").forEach((el) => {
@@ -2739,6 +2732,7 @@ function bind(): void {
       if (enoughHand) return;
       if (cardClickTimer) window.clearTimeout(cardClickTimer);
       cardClickTimer = 0;
+      if(tutorial){toggleCardActionFlyout(el,el.dataset.card!);return;}
       void handleCardDoubleClick(el.dataset.card as CardId | "all", Number(el.dataset.cardIndex));
     });
   });
@@ -2997,13 +2991,13 @@ function bind(): void {
     })();
   });
   document.querySelector<HTMLInputElement>("#presetDisplayName")?.addEventListener("input", () => {
-    if (dialog?.kind === "custom-presets" && dialog.form) {
-      dialog.form.displayName = document.querySelector<HTMLInputElement>("#presetDisplayName")?.value ?? "";
+    if (presetEditor?.kind === "custom-presets" && presetEditor.form) {
+      presetEditor.form.displayName = document.querySelector<HTMLInputElement>("#presetDisplayName")?.value ?? "";
     }
   });
   document.querySelector<HTMLTextAreaElement>("#presetSource")?.addEventListener("input", () => {
-    if (dialog?.kind === "custom-presets" && dialog.form) {
-      dialog.form.source = document.querySelector<HTMLTextAreaElement>("#presetSource")?.value ?? "";
+    if (presetEditor?.kind === "custom-presets" && presetEditor.form) {
+      presetEditor.form.source = document.querySelector<HTMLTextAreaElement>("#presetSource")?.value ?? "";
     }
   });
   document.querySelector<HTMLInputElement>("#modalInitialHandSize")?.addEventListener("input", () => {
@@ -3354,7 +3348,122 @@ function bind(): void {
   attachProductsMotion(document.querySelector<HTMLElement>(".products-zone"));
 }
 
+function startTutorial(stage:number){
+  beginGameContextSwitch();
+  mode='local';room=undefined;modal=null;dialog=null;
+  tutorial=new Tutorial(stage,currentUser?.id,currentUser?.username);
+  if(currentUser?.superAdmin)void httpPost('/api/local-action',{action:'进入教程关卡',stage}).catch(()=>{});
+  showLesson(tutorial);
+}
+
+function showLesson(run:Tutorial,next=run.feedback??run.state.game){
+  if(tutorial!==run)return;
+  if(game?.id!==next.id){resetRemovalFx();resetTableFx();}
+  game=next;
+  selfId=game.players[0].id;
+  selectedCard='all';selectedHandIndex=null;
+  playOriginElement=null;
+  render();
+}
+
+async function settleTutorial(run:Tutorial){
+  if(!run.account||run.account!==currentUser?.id)return;
+  const pending=run.settle();
+  showLesson(run);
+  const updated=await pending;
+  if(updated&&updated.id===currentUser?.id)currentUser=updated;
+  if(run===tutorial)render();
+}
+
+function opponentPlayGhost(action:ActionIntent, seatId:string){
+  if(action.type!=='play-ion')return;
+  const seat=document.querySelector(`.player[data-seat="${CSS.escape(seatId)}"]`)?.getBoundingClientRect();
+  if(!seat)return;
+  const template=document.createElement('template');
+  template.innerHTML=renderCard(action.card).trim();
+  const node=template.content.firstElementChild;
+  if(!(node instanceof HTMLElement))return;
+  const rect={left:seat.left+seat.width/2-32,top:seat.top+seat.height/2-45,width:64,height:90};
+  return startPlayGhost({node,rect,cardId:action.card},false);
+}
+
+async function animateLessonFrame(run:Tutorial, action:ActionIntent, next:GameState){
+  if(run!==tutorial||!game)return false;
+  const previous=game, seatId=previous.players[previous.currentPlayer].id;
+  const ghost=seatId===selfId?startPlayGhostFor(action):opponentPlayGhost(action,seatId);
+  const reaction=startReactionFxFor(action,ghost,{previous,next,seatId});
+  if(reaction){
+    ghost?.cancel();
+    await reaction.done;
+  }else{
+    playActionSound(action,trackDrawAnimation(next));
+    game=next;
+    await renderPlayedCard(previous,next,ghost);
+  }
+  if(run!==tutorial)return false;
+  const effects=Array.from(document.querySelectorAll('.table-fx')).flatMap(el=>el.getAnimations());
+  const wait=Math.max(160,dealAnimationUntil-Date.now(),removalReadyAt()-Date.now());
+  await Promise.allSettled([new Promise(resolve=>window.setTimeout(resolve,wait)),...effects.map(fx=>fx.finished)]);
+  return run===tutorial;
+}
+
+async function continueTutorial(run:Tutorial){
+  if(!run.feedback)return;
+  await run.continuePuzzle(async (before,action)=>{
+    showLesson(run,before);
+    await animateLessonFrame(run,action,run.state.game);
+  });
+  showLesson(run);
+}
+
+async function playTutorial(index:number){
+  const run=tutorial;
+  if(!run||run.locked)return;
+  if(modal?.kind==='actions')modal=null;
+  const action=run.state.actions[index];
+  if(!action)return;
+  hideCardActionFlyout();
+  try{
+    await run.advance(index,frame=>animateLessonFrame(run,frame.action,frame.game));
+  }catch(e){
+    if(run===tutorial){toast(e instanceof Error?e.message:'请按提示操作');showLesson(run);}
+    return;
+  }
+  if(run!==tutorial)return;
+  if(run.state.won&&run.account&&run.account===currentUser?.id){void settleTutorial(run);return;}
+  showLesson(run);
+  const feedback=run.feedback;
+  if(feedback)window.setTimeout(()=>{
+    if(run!==tutorial||run.feedback!==feedback)return;
+    void continueTutorial(run);
+  },4200);
+}
+
+function returnHome(){
+  beginGameContextSwitch();
+  mode='local';room=undefined;game=undefined;selfId='';
+  modal=null;dialog=null;accountMenuOpen=false;
+  if(location.pathname!=='/')history.replaceState({},'', '/');
+  render();
+}
+
 async function handleAct(action: string, el?: HTMLElement): Promise<void> {
+  if(currentUser?.superAdmin && el)void httpPost('/api/local-action',{action,id:el.dataset.account??el.dataset.userId??el.dataset.tab}).catch(()=>toast('操作日志写入失败'));
+  if(action==='go-home'){
+    if(room){
+      if(isOnlineGameRunning()&&room.creatorAccountId!==currentUser?.id)return toast('对局进行中，无法退出房间');
+      dialog={kind:'leave-room',local:false,disband:room.creatorAccountId===currentUser?.id};render();return;
+    }
+    if(!tutorial&&game&&game.status!=='ended'&&!confirm('结束本地对局并返回首页？'))return;
+    return returnHome();
+  }
+  if(tutorial&&action.startsWith('tutorial-')){
+    if(action==='tutorial-menu'){returnHome();return openGuide(currentUser,startTutorial);}
+    if(action==='tutorial-start')return startTutorial(Number(el?.dataset.index));
+    if(action==='tutorial-retry')return settleTutorial(tutorial);
+    if(action==='tutorial-continue')return continueTutorial(tutorial);
+    if(action==='tutorial-move')return playTutorial(Number(el?.dataset.index));
+  }
   if (action === 'community-shop' || action === 'community-home') {
     accountMenuOpen = false;
     const id = action === 'community-shop' ? '' : el?.dataset.account || currentUser?.id;
@@ -3364,7 +3473,7 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     return;
   }
   if (action === "open-replay") {
-    openReplay(currentUser?.id);
+    openReplay(currentUser?.id,gameHeader,handleAct,bindLogDrag);
     return;
   }
   if (action === "clear-date") {
@@ -3374,7 +3483,7 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
       input.focus();
     }
   }
-  if(action==='manage-content'&&currentUser?.superAdmin) return manageContent();
+  if(action==='open-guide')return openGuide(currentUser,startTutorial);
   if(action==='invite-friends'&&room&&room.creatorAccountId===currentUser?.id) return openHall(()=>{},room.code);
   if (action === "open-lucky") {
     // 值在这里算一次存进 modal，重渲染时不会变。
@@ -3390,8 +3499,8 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     await openSettingsModal();
   }
   if (action === "settings-tab") {
-    const tab = el?.dataset.tab;
-    if (tab === "general" || tab === "users" || tab === "tickets") await setSettingsTab(tab);
+    const tab = el?.dataset.tab as SettingsTab;
+    if (tab && modal?.kind==='settings') await setSettingsTab(tab);
   }
   if (action === "settings-theme-reset") {
     applyThemeColor(DEFAULT_THEME_COLOR);
@@ -3425,20 +3534,13 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
   }
   if (action === "toggle-account-menu") {
     accountMenuOpen = !accountMenuOpen;
-    topMenuOpen = false;
     statusMenuOpen = false;
     render();
   }
-  if (action === "toggle-top-menu") {
-    topMenuOpen = !topMenuOpen;
-    accountMenuOpen = false;
-    statusMenuOpen = false;
-    render();
-  }
+
   if (action === "toggle-status-menu") {
     statusMenuOpen = !statusMenuOpen;
     accountMenuOpen = false;
-    topMenuOpen = false;
     render();
   }
   if (action === "open-leaderboard") {
@@ -3545,25 +3647,22 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
   if (action === "edit-permissions") {
     await openPermissionsDialog();
   }
-  if (action === "edit-custom-presets") {
-    await openCustomPresetsDialog();
-  }
   if (action === "save-custom-mode-limits") {
     await saveCustomModeLimitsFromDialog();
   }
-  if (action === "preset-new" && dialog?.kind === "custom-presets") {
-    dialog = { ...dialog, form: { displayName: "", source: "" }, error: undefined, previewResult: undefined };
+  if (action === "preset-new" && presetEditor?.kind === "custom-presets") {
+    presetEditor = { ...presetEditor, form: { displayName: "", source: "" }, error: undefined, previewResult: undefined };
     render();
   }
-  if (action === "preset-edit" && dialog?.kind === "custom-presets") {
+  if (action === "preset-edit" && presetEditor?.kind === "custom-presets") {
     const preset = customPresetsSnapshot?.find((item) => item.id === el?.dataset.id);
     if (preset) {
-      dialog = { ...dialog, form: { id: preset.id, displayName: preset.displayName, source: JSON.stringify(preset.sourceDocument, null, 2) }, error: undefined, previewResult: undefined };
+      presetEditor = { ...presetEditor, form: { id: preset.id, displayName: preset.displayName, source: JSON.stringify(preset.sourceDocument, null, 2) }, error: undefined, previewResult: undefined };
       render();
     }
   }
-  if (action === "preset-cancel" && dialog?.kind === "custom-presets") {
-    dialog = { ...dialog, form: undefined, error: undefined, previewResult: undefined };
+  if (action === "preset-cancel" && presetEditor?.kind === "custom-presets") {
+    presetEditor = { ...presetEditor, form: undefined, error: undefined, previewResult: undefined };
     render();
   }
   if (action === "preset-save") {
@@ -3572,39 +3671,39 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
   if (action === "preset-preview") {
     await previewPresetFromDialog();
   }
-  if (action === "preset-toggle" && dialog?.kind === "custom-presets") {
+  if (action === "preset-toggle" && presetEditor?.kind === "custom-presets") {
     const preset = customPresetsSnapshot?.find((item) => item.id === el?.dataset.id);
     if (preset) {
       try {
         await httpPost(`/api/custom-presets/${preset.id}`, { enabled: !preset.enabled });
         await refreshCustomPresets();
         await loadEnabledCustomPresets(true);
-        dialog = { kind: "custom-presets" };
+        presetEditor = { kind: "custom-presets" };
       } catch (error) {
-        dialog = { kind: "custom-presets", error: error instanceof Error ? error.message : "操作失败" };
+        presetEditor = { kind: "custom-presets", error: error instanceof Error ? error.message : "操作失败" };
       }
       render();
     }
   }
-  if (action === "preset-duplicate" && dialog?.kind === "custom-presets") {
+  if (action === "preset-duplicate" && presetEditor?.kind === "custom-presets") {
     try {
       await httpPost(`/api/custom-presets/${el?.dataset.id}/duplicate`, {});
       await refreshCustomPresets();
       await loadEnabledCustomPresets(true);
-      dialog = { kind: "custom-presets" };
+      presetEditor = { kind: "custom-presets" };
     } catch (error) {
-      dialog = { kind: "custom-presets", error: error instanceof Error ? error.message : "复制失败" };
+      presetEditor = { kind: "custom-presets", error: error instanceof Error ? error.message : "复制失败" };
     }
     render();
   }
-  if (action === "preset-delete" && dialog?.kind === "custom-presets") {
+  if (action === "preset-delete" && presetEditor?.kind === "custom-presets") {
     try {
       await httpDelete(`/api/custom-presets/${el?.dataset.id}`);
       await refreshCustomPresets();
       await loadEnabledCustomPresets(true);
-      dialog = { kind: "custom-presets" };
+      presetEditor = { kind: "custom-presets" };
     } catch (error) {
-      dialog = { kind: "custom-presets", error: error instanceof Error ? error.message : "删除失败" };
+      presetEditor = { kind: "custom-presets", error: error instanceof Error ? error.message : "删除失败" };
     }
     render();
   }
@@ -3737,7 +3836,14 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     const suggested = seat ? currentAdvancedAiAction(seat.id) : undefined;
     if (suggested) await submit(suggested);
   }
-  if (action === "open-local") openSetupModal("local");
+  if ((action==='open-local'||action==='open-online') && room) {
+    if (isOnlineGameRunning()) return toast('请先结束当前对局');
+    const host=room.creatorAccountId===currentUser?.id;
+    if (!confirm(host?'你是房主。解散当前房间并切换游戏？':'退出当前房间后切换游戏？')) return;
+    if(host)await disbandOnlineRoom();else await exitOnlineRoom();
+    if(room) return;
+  }
+  if (action === 'open-local') openSetupModal('local');
   if (action === "open-online") {
     if (!currentUser) {
       modal = { kind: "auth", mode: "login", username: "" };
@@ -3763,7 +3869,11 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     await submitModal();
   }
   if (action === "copy-room-link" && room) {
-    if (await copyText(`${location.origin}/room/${room.code}`)) toast("房间链接已复制");
+    if (await copyText(`${location.origin}/room/${room.code}`)) {
+      copiedUntil = Date.now()+1600;
+      render();
+      setTimeout(()=>{if(statusMenuOpen) render();},1650);
+    }
     else toast("复制失败，请手动复制房间链接");
   }
   if (action === "start-online" && room) {
@@ -4394,12 +4504,13 @@ function handleSocketMessage(code: string, msg: any, reply: (payload: Record<str
 }
 
 function beginGameContextSwitch(): number {
+  if(tutorial)cancelReactionFx();
+  tutorial=undefined;
   logOpen = false;
   resetRemovalFx();
   resetTableFx();
   gameContextVersion += 1;
   roomJoinVersion += 1;
-  topMenuOpen = false;
   statusMenuOpen = false;
   resetAdvancedAiState();
   stopOnlineTimers();
@@ -4685,7 +4796,7 @@ async function submitBulkGrantPoints(): Promise<void> {
     await loadUsersPage();
     // 弹窗版激活码管理里也能发Pt（工具条上的「一键发放Pt」），发完顺手把它的列表刷新一下。
     // 判据从「地址是不是 /activation」换成「当前开着的是不是激活码弹窗」——/activation 路由已经没了。
-    if (modal?.kind === "activation") await loadActivationCodes();
+    if (modal?.kind === "activation" || (modal?.kind === "settings" && currentSettingsTab === "activation")) await loadActivationCodes();
   } catch (error) {
     setDialogError(error instanceof Error ? error.message : "发放失败");
     render();
@@ -4812,6 +4923,7 @@ async function exitOnlineRoom(): Promise<void> {
     if (isOnlineContext(code, contextVersion)) leaveRemovedRoom("你已退出房间");
   } catch (error) {
     if (!isOnlineContext(code, contextVersion)) return;
+    if (error instanceof Error && /房间不存在|已回收|已解散|不在房间|席位不存在/.test(error.message)) return leaveRemovedRoom('房间已关闭，已返回首页');
     roomExitInFlight = false;
     dialog = { kind: "leave-room", local: false, error: error instanceof Error ? error.message : "退出房间失败" };
     render();
@@ -4834,6 +4946,7 @@ async function disbandOnlineRoom(): Promise<void> {
     if (isOnlineContext(code, contextVersion)) leaveRemovedRoom("房间已解散");
   } catch (error) {
     if (!isOnlineContext(code, contextVersion)) return;
+    if (error instanceof Error && /房间不存在|已回收|已解散|不在房间|席位不存在/.test(error.message)) return leaveRemovedRoom('房间已关闭，已返回首页');
     roomExitInFlight = false;
     dialog = { kind: "leave-room", local: false, disband: true, error: error instanceof Error ? error.message : "解散房间失败" };
     render();
@@ -4848,6 +4961,11 @@ function takePlayOrigin(): PlayOrigin | undefined {
 }
 
 async function submit(action: RulesetAction | CustomActionIntent): Promise<void> {
+  if(tutorial){
+    if(isCustomLegalAction(action)||action.type==='custom')return;
+    const index=tutorial.state.actions.findIndex(a=>actionKey(a)===actionKey(action));
+    return playTutorial(index);
+  }
   const isOpeningIntent =
     !isCustomLegalAction(action) &&
     ((action as ActionIntent).type === "opening-exchange" ||
@@ -4941,6 +5059,10 @@ async function submit(action: RulesetAction | CustomActionIntent): Promise<void>
   playActionSound(action, drewCards);
   playCustomAudioEvents(game);
   if (game.status === "ended" && previous.status !== "ended") void playWinnerMusic(game);
+  await renderPlayedCard(previous,game,ghost);
+}
+
+async function renderPlayedCard(previous:ClientGame,game:ClientGame,ghost?:PlayGhost){
   // ── ⑤ 落点必须在 render() 之前交给物理引擎：render → bind → attachSolutionMotion 会当场消费它 ──
   // 只有「真实牌确实留在了溶液区」才挂号：被反应吃掉的牌没有实体可以接落点，挂上去会把溶液区里
   // 另一张同牌面的牌拽到落点上（那是更明显的错）。克隆体照样飞完、自删。
@@ -5145,7 +5267,7 @@ function commitReactionGame(action: RulesetAction | CustomActionIntent, pending:
   game = next;
   playActionSound(action, drewCards);
   playCustomAudioEvents(game);
-  if (game.status === "ended" && base?.status !== "ended") void playWinnerMusic(game);
+  if (!tutorial && game.status === "ended" && base?.status !== "ended") void playWinnerMusic(game);
   render();
   logPlayAnimDecision("反应落地（状态与渲染推迟到光晕结束）", { action });
 }
@@ -5158,16 +5280,16 @@ function commitReactionGame(action: RulesetAction | CustomActionIntent, pending:
  * 传了 pending（本地模式）→ 状态与渲染交给特效的 commit 回调，光晕结束才落地（严格串行）；
  * 不传（联机模式，结果在服务端）→ 特效只做视觉，产物靠 DOM 指纹轮询找。
  *
- * 返回 true 表示这一颗手牌克隆体被特效接手了（它要飞向目标离子，而不是溶液区的随机落点），
+ * 返回动画句柄表示这一颗手牌克隆体被特效接手了（它要飞向目标离子，而不是溶液区的随机落点），
  * 调用方应当立刻 ghost.cancel() 把平移那套撤掉。
  */
 function startReactionFxFor(
   action: RulesetAction | CustomActionIntent,
   ghost: PlayGhost | undefined,
   pending?: PendingReaction,
-): boolean {
+) {
   const target = reactionTargetElement(action);
-  if (!target) return false;
+  if (!target) return;
   const targets = reactionTargetElements(action);
   const playedCount = isCustomLegalAction(action)
     ? action.count ?? action.instanceIds.length
@@ -5187,13 +5309,13 @@ function startReactionFxFor(
     leftoverTarget: document.querySelector<HTMLElement>(".solution-zone") ?? undefined,
     productKinds: kinds,
     source: ghost
-      ? { rect: ghost.from, node: ghost.element, hide: handCardElementFor(action), hideSelector: handCardSelectorFor(action) }
+      ? { rect: ghost.from, node: ghost.element, ...(tutorial && pending?.seatId!==selfId ? {} : {hide: handCardElementFor(action), hideSelector: handCardSelectorFor(action)}) }
       : undefined,
     commit: committed ? () => commitReactionGame(action, committed) : undefined,
   });
-  if (!run) return false;
+  if (!run) return;
   logPlayAnimDecision("反应特效接手（飞向目标离子，落点动画撤销）", { action, kinds });
-  return true;
+  return run;
 }
 
 /**
@@ -5464,6 +5586,7 @@ function renderTimer(): void {
 }
 
 function visibleSeat() {
+  if(tutorial)return game?.players[0];
   if (!game) return undefined;
   if (game.status === "ended") {
     return game.players.find((p) => p.id === watchedSeatId) ?? game.players.find((p) => p.id === game?.winnerId) ?? game.players[0];
@@ -5493,6 +5616,7 @@ function syncEnoughHand(): typeof enoughHand {
 
 function syncDrawModal(): void {
   enoughHand = syncEnoughHand();
+  if(tutorial)return;
   if (enoughHand || (!game?.pendingDraw && !game?.pendingChoice) || game.status !== "playing") {
     if (modal?.kind === "actions" && modal.drawPrompt) {
       modal = null;
@@ -6356,7 +6480,6 @@ async function logout(): Promise<void> {
   resetAdvancedAiState();
   requestSeenThrough = 0;
   accountMenuOpen = false;
-  topMenuOpen = false;
   statusMenuOpen = false;
   dialog = null;
   localStorage.removeItem("ionStormAuthToken");
@@ -6403,7 +6526,6 @@ async function loadLeaderboard(): Promise<void> {
  */
 async function openSettingsModal(tab: SettingsTab = "general"): Promise<void> {
   accountMenuOpen = false;
-  topMenuOpen = false;
   statusMenuOpen = false;
   modal = { kind: "settings" };
   await setSettingsTab(tab);
@@ -6412,6 +6534,11 @@ async function openSettingsModal(tab: SettingsTab = "general"): Promise<void> {
 /** 切换设置弹窗页签；需要远端数据的页签顺手拉一次。 */
 async function setSettingsTab(tab: SettingsTab): Promise<void> {
   currentSettingsTab = tab;
+  if(currentUser?.superAdmin){
+    if(tab==='invite')return loadInvitations();
+    if(tab==='activation')return loadActivationCodes();
+    if(tab==='presets')return loadPresetSettings();
+  }
   // loadUsersPage / loadTicketPage 内部自己会 render()，所以这两条分支不需要再渲染一次。
   if (tab === "users" && currentUser) {
     await loadUsersPage();
@@ -6446,7 +6573,7 @@ async function openInviteManagement(): Promise<void> {
   // 走页面骨架）。老书签 / 浏览器历史停在 /invite 时把地址收回主界面：用 replaceState 而不是
   // pushState —— push 会让「后退」再退回到 /invite，形成来回跳。和 openLeaderboard 是同一套做法。
   if (location.pathname === "/invite") history.replaceState({}, "", "/");
-  // 这一屏是覆盖掉「设置」弹窗打开的（入口在设置 → 用户管理的工具条里），所以记下来路：
+  // 这一屏是覆盖掉「设置」弹窗打开的（入口在设置 → 邀请码），所以记下来路：
   // 关闭时退回设置弹窗，不然会一路退到主界面。深链 /invite 进来时 modal 不是设置弹窗，照旧退到主界面。
   modal = { kind: "invite", fromSettings: modal?.kind === "settings" };
   // loadInvitations 末尾会 render() 一次，所以这里刻意不先 render：只渲染一次，
@@ -6562,53 +6689,53 @@ async function refreshCustomPresets(): Promise<void> {
   customPresetsSnapshot = (await httpGet("/api/custom-presets")).presets;
 }
 
-async function openCustomPresetsDialog(): Promise<void> {
+async function loadPresetSettings(): Promise<void> {
   try {
     const [, limits] = await Promise.all([refreshCustomPresets(), httpGet("/api/custom-mode-limits")]);
     customModeLimitsSnapshot = limits as CustomModeLimits;
-    dialog = { kind: "custom-presets" };
+    presetEditor = { kind: "custom-presets" };
   } catch (error) {
-    dialog = { kind: "custom-presets", error: error instanceof Error ? error.message : "预设加载失败" };
+    presetEditor = { kind: "custom-presets", error: error instanceof Error ? error.message : "预设加载失败" };
   }
   render();
 }
 
 async function saveCustomModeLimitsFromDialog(): Promise<void> {
-  if (dialog?.kind !== "custom-presets") return;
+  if (presetEditor?.kind !== "custom-presets") return;
   try {
     customModeLimitsSnapshot = (await httpPatch("/api/custom-mode-limits", customModeLimitsInput("globalCustomMode"))) as CustomModeLimits;
-    dialog = { ...dialog, error: undefined };
+    presetEditor = { ...presetEditor, error: undefined };
   } catch (error) {
-    dialog = { ...dialog, error: error instanceof Error ? error.message : "全局自定义模式设置保存失败" };
+    presetEditor = { ...presetEditor, error: error instanceof Error ? error.message : "全局自定义模式设置保存失败" };
   }
   render();
 }
 
 function presetDialogError(message: string): void {
-  if (dialog?.kind === "custom-presets") dialog = { ...dialog, error: message, previewResult: undefined };
+  if (presetEditor?.kind === "custom-presets") presetEditor = { ...presetEditor, error: message, previewResult: undefined };
   render();
 }
 
 async function savePresetFromDialog(): Promise<void> {
-  if (dialog?.kind !== "custom-presets" || !dialog.form) return;
-  const displayName = dialog.form.displayName.trim();
+  if (presetEditor?.kind !== "custom-presets" || !presetEditor.form) return;
+  const displayName = presetEditor.form.displayName.trim();
   if (!displayName) {
     presetDialogError("请填写预设名称");
     return;
   }
   let sourceDocument: unknown;
   try {
-    sourceDocument = JSON.parse(dialog.form.source);
+    sourceDocument = JSON.parse(presetEditor.form.source);
   } catch {
     presetDialogError("规则文档不是合法 JSON");
     return;
   }
   try {
-    if (dialog.form.id) await httpPost(`/api/custom-presets/${dialog.form.id}`, { displayName, sourceDocument });
+    if (presetEditor.form.id) await httpPost(`/api/custom-presets/${presetEditor.form.id}`, { displayName, sourceDocument });
     else await httpPost("/api/custom-presets", { displayName, sourceDocument });
     await refreshCustomPresets();
     await loadEnabledCustomPresets(true);
-    dialog = { kind: "custom-presets" };
+    presetEditor = { kind: "custom-presets" };
   } catch (error) {
     presetDialogError(error instanceof Error ? error.message : "保存预设失败");
     return;
@@ -6617,19 +6744,19 @@ async function savePresetFromDialog(): Promise<void> {
 }
 
 async function previewPresetFromDialog(): Promise<void> {
-  if (dialog?.kind !== "custom-presets" || !dialog.form) return;
+  if (presetEditor?.kind !== "custom-presets" || !presetEditor.form) return;
   let sourceDocument: unknown;
   try {
-    sourceDocument = JSON.parse(dialog.form.source);
+    sourceDocument = JSON.parse(presetEditor.form.source);
   } catch {
     presetDialogError("规则文档不是合法 JSON");
     return;
   }
   try {
     const info = (await httpPost("/api/custom-presets/preview", { sourceDocument })) as { displayName: string; players: [number, number]; cardCount: number; deckSize: number };
-    dialog = { ...dialog, error: undefined, previewResult: `校验通过：${info.displayName}｜人数 ${info.players[0]}-${info.players[1]}｜卡牌定义 ${info.cardCount}｜牌堆 ${info.deckSize} 张` };
+    presetEditor = { ...presetEditor, error: undefined, previewResult: `校验通过：${info.displayName}｜人数 ${info.players[0]}-${info.players[1]}｜卡牌定义 ${info.cardCount}｜牌堆 ${info.deckSize} 张` };
   } catch (error) {
-    dialog = { ...dialog, error: error instanceof Error ? error.message : "规则解析失败", previewResult: undefined };
+    presetEditor = { ...presetEditor, error: error instanceof Error ? error.message : "规则解析失败", previewResult: undefined };
   }
   render();
 }
@@ -7071,7 +7198,7 @@ async function savePointDistributionFromDialog(existingCode?: string): Promise<v
     dialog = null;
     toast("激活码红包已保存");
     // 同上：激活码管理已经是弹窗，判据换成「当前开着的是不是激活码弹窗」。
-    if (modal?.kind === "activation") await loadActivationCodes();
+    if (modal?.kind === "activation" || (modal?.kind === "settings" && currentSettingsTab === "activation")) await loadActivationCodes();
     else render();
   } catch (error) {
     setDialogError(error instanceof Error ? error.message : "激活码红包保存失败");

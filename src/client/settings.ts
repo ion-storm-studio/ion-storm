@@ -1,3 +1,4 @@
+import {httpPost} from './online.js';
 /**
  * 设置弹窗（S2 拆分）。
  *
@@ -68,6 +69,7 @@ function toggleLocalSetting(name: string): void {
     return;
   }
   const user = getBridge().currentUser();
+  if(user?.superAdmin)void httpPost('/api/local-action',{action:'设置:'+name}).catch(()=>{});
   if (name === 'debug') {
     if (!user?.superAdmin) return;
     setDebugOwner(debugging() ? '' : user.id);
@@ -118,7 +120,7 @@ function renderGeneralSettingsPane(): string {
   return `
     <div class="settings-group">
       ${android ? `<div class="settings-row"><div class="settings-row-text"><strong>联机服务器</strong><span>仅连接信任的服务器，切换地址后需要重新登录。</span></div><input type="url" id="serverOrigin" placeholder="https://" value="${escapeAttr(endpoint)}"><button class="btn" data-setting-toggle="server">保存</button></div>` : ''}
-      ${getBridge().currentUser()?.superAdmin ? `<div class="settings-row"><div class="settings-row-text"><strong>调试模式</strong><span>主题预览和模拟时间仅在本页生效，用户管理中保存的修改会写入服务器。</span></div>
+      ${getBridge().currentUser()?.superAdmin ? `<div class="settings-row"><div class="settings-row-text"><strong>调试模式</strong><span>主题预览和模拟时间仅在本页生效，用户页中保存的修改会写入服务器。</span></div>
         <button class="btn ${debugging()?'primary':''}" aria-pressed="${debugging()}" data-setting-toggle="debug">${debugging()?'关闭调试':'开启调试'}</button></div>` : ''}
       ${debugging() ? `<div class="settings-row" style="flex-wrap:wrap"><div class="settings-row-text"><strong>节日时间 · 北京时间</strong><span>${simulated()?'模拟中，时间正常流逝':'使用真实时间'}</span></div>
         <div class="style-picker" style="flex-wrap:wrap"><input id="debugClock" aria-label="模拟北京时间" type="datetime-local" required step="1" min="2025-01-01T00:00" max="2098-12-31T23:59:59" value="${new Date(previewTime()+28800000).toISOString().slice(0,19)}">
@@ -179,11 +181,7 @@ function renderUsersPane(): string {
   const toolbar = superAdmin
     ? `<div class="settings-toolbar">
           <button class="btn" data-act="download-users-csv">下载 CSV</button>
-          <button class="btn" data-act="go-invite">邀请码管理</button>
-          <button class="btn" data-act="manage-content">商城、转盘与公告</button>
-          <button class="btn" data-act="go-activation">激活码</button>
           <button class="btn" data-act="edit-permissions">权限</button>
-          <button class="btn" data-act="edit-custom-presets">自定义模式</button>
           <button class="btn" data-act="bulk-grant-points">批量操作</button>
         </div>`
     : "";
@@ -300,13 +298,13 @@ function renderTicketRow(request: UserRequestView, admin: boolean): string {
 }
 
 /** 综合设置弹窗。三个页签共用同一个 .modal 外壳，内容由 currentSettingsTab 决定。 */
-export function renderSettingsModal(): string {
+export function renderSettingsModal(renderAdmin: (tab: SettingsTab) => string): string {
   // 「用户管理」无权限就直接不渲染（不置灰）；「工单管理」所有登录用户都能进——普通用户看到的是
   // 只读的自己的工单列表（见 renderTicketsPane）。未登录时两个页签都不渲染。
   const currentUser = getBridge().currentUser();
   const canManage = isAdminUser(currentUser);
   const available = (tab: SettingsTab): boolean =>
-    tab === "general" || (tab === "tickets" ? Boolean(currentUser) : canManage);
+    tab === "general" || (tab === "tickets" ? Boolean(currentUser) : tab === "users" ? canManage : Boolean(currentUser?.superAdmin));
   // 停在一个当前身份看不到的页签上（弹窗开着时退出登录、别处直接写 currentSettingsTab）就地拨回「常规设置」。
   let activeTab = getBridge().currentSettingsTab();
   if (!available(activeTab)) {
@@ -314,16 +312,18 @@ export function renderSettingsModal(): string {
     activeTab = "general";
   }
   const tabs: Array<{ id: SettingsTab; label: string }> = [
-    { id: "general", label: "常规设置" },
-    { id: "users", label: "用户管理" },
-    { id: "tickets", label: "工单管理" },
+    { id: "general", label: "常规" },
+    { id: "users", label: "用户" },
+    { id: "tickets", label: "工单" },
+    { id: 'invite', label: '邀请码' }, { id: 'shop', label: '商城' }, { id: 'news', label: '公告' },
+    { id: 'activation', label: '激活码' }, { id: 'presets', label: '自定义模式' }, { id: 'audit', label: '操作日志' },
   ];
   const visibleTabs = tabs.filter((tab) => available(tab.id));
   const pane = activeTab === "users"
     ? renderUsersPane()
     : activeTab === "tickets"
       ? renderTicketsPane()
-      : renderGeneralSettingsPane();
+      : activeTab === 'general' ? renderGeneralSettingsPane() : renderAdmin(activeTab);
   return `
     <div class="modal-backdrop" data-backdrop-dismiss>
       <section class="modal panel settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
@@ -337,7 +337,7 @@ export function renderSettingsModal(): string {
     return `<button class="btn settings-tab${active ? " active" : ""}" role="tab" aria-selected="${active}" data-act="settings-tab" data-tab="${tab.id}">${tab.label}</button>`;
   }).join("")}
         </div>
-        <div class="settings-pane">${pane}</div>
+        <div class="settings-pane" role="tabpanel">${pane}</div>
       </section>
     </div>
   `;

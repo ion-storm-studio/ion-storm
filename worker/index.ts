@@ -1,3 +1,6 @@
+import {checkpoint} from '../src/shared/economy.js';
+import {finishLesson} from '../src/shared/tutorial.js';
+import {appoint,auditView,operation,logOperation} from '../src/shared/audit.js';
 import {listing,lobbyView,roomCommand,admit,makeGate,type Gate,type Listing} from '../src/shared/lobby.js';
 import {newSocial,socialCommand,publicNotices,type Social} from '../src/shared/community.js';
 import { debugChanges } from '../src/shared/debug-user.js';
@@ -616,12 +619,27 @@ export class AccountState {
       await this.state.storage.put('state',payload);
       return json({ok:true});
     }
+    if(url.pathname==='/audit'||url.pathname==='/appoint'){
+      const actor=payload.users.find(u=>u.id===body.actorUserId);
+      if(!actor?.superAdmin)throw Error('仅超级管理员可操作');
+      if(url.pathname==='/appoint')appoint(payload.users,actor,String(body.userId));
+      else logOperation(payload.social,actor,body.op as ReturnType<typeof operation>);
+      await this.state.storage.put('state',payload);
+      return json({ok:true});
+    }
     if(url.pathname==='/social') {
       const user=payload.users.find(u=>u.id===body.actorUserId);
       if(!user) throw Error('请先登录');
       socialCommand(payload.social,user,body,id=>payload.users.some(u=>u.id===id));
       await this.state.storage.put('state',payload);
       return json({ok:true});
+    }
+    if(url.pathname==='/tutorial'){
+      const user=payload.users.find(u=>u.id===body.actorUserId);
+      if(!user)throw Error('请先登录');
+      const result=finishLesson(user,body.stage as number,body.moves as number[]);
+      user.updatedAt=Date.now();await this.state.storage.put('state',payload);
+      return json(result);
     }
     if (url.pathname === '/users/shop') {
       const user = payload.users.find(u => u.id === body.actorUserId);
@@ -1181,6 +1199,7 @@ export class RoomState {
       if (!actor) throw new Error("请先登录后加入联机房间");
       if (publicUser(this.env, actor).disabled) throw new Error("该用户已被禁用，请联系管理员或超级管理员");
 
+      await recordOp(this.env,actor,'WS',message.type,{...message});
       const player = joinRoom(room, this.env, actor, message.playerId);
       markPlayerOnline(room, player.id);
       this.sockets.set(socket, { code, playerId: player.id, actorId: actor.id });
@@ -1196,6 +1215,7 @@ export class RoomState {
     if (!meta?.playerId || !meta.actorId) throw new Error("请先加入房间");
 
     const actor = memory.adminState.users.find((user) => user.id === meta.actorId);
+    await recordOp(this.env,actor,'WS',message.type,{...message});
     if (!actor) throw new Error("请先登录");
 
     if ("playerId" in message && typeof message.playerId === "string") markPlayerOnline(room, message.playerId);
@@ -1794,6 +1814,11 @@ export class RoomState {
   }
 }
 
+async function recordOp(env:Env,u:StoredUser|undefined,method:string,path:string,data?:Record<string,unknown>){
+  if(!u?.superAdmin)return;
+  const op=operation(method,path,data);
+  if(op)await adminStateMutation(env,'/audit',{actorUserId:u.id,op});
+}
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   const method = request.method;
   const body = method === "GET" || method === "HEAD" ? undefined : await readJson(request);
@@ -1801,6 +1826,14 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   const token = tokenFromRequest(request);
   const actor = token ? await userForToken(env, token) : undefined;
 
+  await recordOp(env,actor,method,url.pathname,body??{});
+  if(url.pathname==='/api/local-action')return json({ok:true});
+  if(url.pathname==='/api/audit'||url.pathname==='/api/appoint'){
+    if(!actor?.superAdmin)return json({error:'仅超级管理员可操作'},403);
+    if(method==='GET'&&url.pathname==='/api/audit')return json(auditView(memory.adminState.users,memory.adminState.social,actor,Number(url.searchParams.get('before'))));
+    if(method==='POST'&&url.pathname==='/api/appoint')return json(await adminStateMutation(env,'/appoint',{actorUserId:actor.id,userId:body?.userId}));
+    throw Error('请求无效');
+  }
   if(url.pathname==='/api/board'&&method==='GET') return json({notices:publicNotices(memory.adminState.social,actor?.id),shop:memory.adminState.social.shop});
   if(url.pathname==='/api/lobby') {
     mustLogin(actor);
@@ -1932,9 +1965,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const { nickname,nicknameColor,subtitle,frame,rating } = profileFor(env,user);
     return json({nickname,nicknameColor,subtitle,frame,rating,...publicStats(user)});
   }
-  if (url.pathname === '/api/shop' && method === 'POST') {
+  if (['/api/tutorial','/api/shop'].includes(url.pathname) && method === 'POST') {
     mustLogin(actor);
-    const result = await adminStateMutation(env,'/users/shop',{...body,actorUserId:actor.id});
+    if(publicUser(env,actor).disabled)throw Error('账号已禁用');
+    const result = await adminStateMutation(env,url.pathname==='/api/tutorial'?'/tutorial':'/users/shop',{...body,actorUserId:actor.id});
     await hydrateAdminState(env);
     const updated = (await loadUsers(env)).find(u=>u.id===actor.id)!;
     return json({...result,user:publicUser(env,updated,true,true)});
@@ -1953,6 +1987,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         gamesPlayed: view.gamesPlayed,
         role: view.role,
         createdAt: view.createdAt,
+        frame: user.frame,
         excluded: view.hiddenFromLeaderboard,
       };
     });
@@ -2631,6 +2666,7 @@ async function login(env: Env, username: string, password: string) {
   const user = users.find((item) => item.usernameLookup === lookup(env, username));
   if (!user || !verifyPassword(password, user.passwordHash)) throw new Error("用户名或密码错误");
   const baseUpdatedAt = user.updatedAt;
+  await recordOp(env,user,'POST','/api/auth/login');
   user.lastLoginAt = Date.now();
   user.updatedAt = Date.now();
   await saveUser(env, user, baseUpdatedAt);
@@ -2698,7 +2734,7 @@ async function saveUser(
 
 function assertSuperAdmin(users: StoredUser[]): StoredUser[] {
   const supers = users.filter((user) => user.superAdmin);
-  if (supers.length !== 1) throw new Error("初始用户数据必须且只能包含一个超级管理员");
+  if (![1,2].includes(supers.length)) throw new Error("初始用户数据必须包含一至两位超级管理员");
   return users;
 }
 
@@ -2838,7 +2874,9 @@ async function updateUser(env: Env, actor: StoredUser, targetId: string, patch: 
     }
   }
   if (patch.points !== undefined) delete debug.auCents;
+  if(debug.points!==undefined||debug.rating!==undefined)checkpoint(target,Date.now()-1);
   Object.assign(target, debug);
+  if(debug.points!==undefined||debug.rating!==undefined)checkpoint(target,Date.now());
   target.updatedAt = Date.now();
   await saveUser(
     env,
@@ -4667,7 +4705,7 @@ function workerInvitationRoleIncludes(role: UserRole, kind: "admin" | "advanced"
 }
 
 function ensureSingleSuperAdmin(users: StoredUser[]): void {
-  if (users.filter((user) => user.superAdmin).length !== 1) throw new Error("账户状态必须且只能包含一个超级管理员");
+  if (![1,2].includes(users.filter((user) => user.superAdmin).length)) throw new Error("账户状态必须包含一至两位超级管理员");
 }
 
 function upsertWorkerActivation(payload: AdminStatePayload, body: Record<string, unknown>): WorkerActivation {

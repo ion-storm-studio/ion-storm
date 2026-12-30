@@ -66,9 +66,7 @@ export function renderCustomPresetsDialog(state: Extract<DialogState, { kind: "c
   const form = state.form;
   const limits = getBridge().customModeLimitsSnapshot() ?? defaultCustomModeLimits();
   return `
-    <div class="modal-backdrop">
-      <section class="modal panel rules-editor-dialog">
-        <div class="modal-head"><h2>自定义模式设置</h2><button class="btn ghost" data-act="dialog-close">关闭</button></div>
+    <div class="preset-settings">
         ${state.error ? `<div class="form-error">${escapeHtml(state.error)}</div>` : ""}
         ${state.previewResult ? `<p class="muted">${escapeHtml(state.previewResult)}</p>` : ""}
         <section class="panel-section">
@@ -106,7 +104,6 @@ export function renderCustomPresetsDialog(state: Extract<DialogState, { kind: "c
             <div class="top-actions"><button class="btn primary" data-act="preset-new">新增预设</button></div>`
     }
         </section>
-      </section>
     </div>
   `;
 }

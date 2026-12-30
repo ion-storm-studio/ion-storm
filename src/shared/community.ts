@@ -1,7 +1,7 @@
-import { defaultShop, type Shop, type Item, type Prize } from './economy.js';
+import { wheels,defaultShop, type Shop, type Item, type Prize } from './economy.js';
 export type Notice = {id:string;title:string;text:string;popup:boolean;at:number;seen:string[]};
 export type Member = {id:string;nickname:string};
-export type Social = {shop:Shop; notices:Notice[]; links:{from:string;to:string;accepted:boolean}[]};
+export type Social = {audit?:import('./audit.js').Entry[];shop:Shop; notices:Notice[]; links:{from:string;to:string;accepted:boolean}[]};
 export const newSocial = ():Social => ({shop:structuredClone(defaultShop),notices:[],links:[]});
 export function friends(s:Social,id:string) {
   return s.links.filter(l=>l.accepted && (l.from===id || l.to===id)).map(l=>l.from===id?l.to:l.from);
@@ -25,12 +25,18 @@ function validateShop(input:Shop,old:Shop):Shop {
     if(type==='color' && (typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color))) throw Error('请选择颜色');
     return {id,type,name:text(name,24),price:amount(price),color:type==='color'?color:undefined};
   });
-  const wheel=input.wheel.map((p):Prize=>{
+  if(input.extra!==undefined&&(!Array.isArray(input.extra)||input.extra.length>=20))throw Error('最多设置 20 个转盘');
+  const [main,...extra]=wheels(input).map(w=>{
+  if(!Array.isArray(w.wheel)||!w.wheel.length||w.wheel.length>10)throw Error('每个转盘需要 1 至 10 个奖项');
+  const wheel=w.wheel.map((p):Prize=>{
     if(!Number.isInteger(p.odds)||p.odds<1||p.odds>100000) throw Error('权重必须是 1 至 100000 的整数');
     if(p.pack!==undefined&&!['spring','midnight'].includes(p.pack)) throw Error('未知主题');
     return {name:text(p.name,12),odds:p.odds,pack:p.pack,amount:p.pack||p.amount===undefined?undefined:amount(p.amount)};
   });
-  return {catalog,wheel,spinCost:amount(input.spinCost),duplicate:amount(input.duplicate),revision:old.revision+1};
+  return {name:text(w.name,24),wheel,spinCost:amount(w.spinCost),duplicate:amount(w.duplicate)};
+  });
+  if(new Set([main,...extra].map(w=>w.name)).size!==extra.length+1)throw Error('转盘名称不可重复');
+  return {catalog,...main,extra,revision:old.revision+1};
 }
 export function socialCommand(s:Social,actor:{id:string;superAdmin?:boolean},body:Record<string,any>,exists:(id:string)=>boolean) {
   const {action,id}=body;

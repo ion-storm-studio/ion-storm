@@ -3,6 +3,7 @@ import type { UserRole } from "./types.js";
 export interface LeaderboardSource {
   id: string;
   nickname: string;
+  frame?: string;
   nicknameColor: string;
   username: string;
   points: number;
@@ -16,6 +17,7 @@ export interface LeaderboardSource {
 export interface LeaderboardEntry {
   id: string;
   nickname: string;
+  frame?: string;
   nicknameColor: string;
   username: string;
   points: number;
@@ -54,6 +56,7 @@ export function buildLeaderboard(sources: LeaderboardSource[], currentUserId: st
     return {
       id: source.id,
       nickname: source.nickname,
+      frame: source.frame,
       nicknameColor: source.nicknameColor,
       username: source.username,
       points: source.points,

@@ -1,5 +1,5 @@
 import { debugging } from './festival.js';
-import { money,type Shop, type publicStats } from '../shared/economy.js';
+import { wheels,money,type Shop, type publicStats } from '../shared/economy.js';
 import { LABELS } from '../shared/cards.js';
 import { escapeHtml as esc, escapeAttr as attr } from './dom.js';
 import { httpGet, httpPost } from './online.js';
@@ -11,7 +11,8 @@ export function avatar(name:string, frame?:string) {
   return `<span class="account-avatar" style="${frame?.match(/^frame_[0-9a-f]{6}$/)?'box-shadow:0 0 0 3px #'+frame.slice(6):''}" data-frame="${attr(frame ?? '')}" aria-hidden="true">${esc(Array.from(name.trim())[0] ?? '?')}</span>`;
 }
 const types = {frame:'头像框',color:'昵称颜色',back:'牌背',title:'称号',cover:'背景图'};
-function store(user:PublicUser, tab:string, {catalog,spinCost,wheel,duplicate}:Shop) {
+function store(user:PublicUser, tab:string, shop:Shop,index:number) {
+  const {catalog}=shop,all=wheels(shop),{spinCost,wheel,duplicate}=all[index];
   const step=360/wheel.length, total=wheel.reduce((n,w)=>n+w.odds,0);
   const colors=wheel.map((_,i)=>['#206965','#94314e','#395888','#804420','#4d3874'][i%5]+' '+i*step+'deg '+(i+1)*step+'deg').join(',');
   const label=(w:Shop['wheel'][number])=>w.amount!==undefined?money(w.amount):esc(w.name);
@@ -27,7 +28,7 @@ function store(user:PublicUser, tab:string, {catalog,spinCost,wheel,duplicate}:S
   return `<nav>${['商品','幸运转盘','主题套装'].map(name=>`<button class="btn ${tab===name?'primary':''}" data-tab="${name}">${name}</button>`).join('')}</nav>` +
     (tab === '商品' ? `<div class="goods">${goods}</div>` : tab === '主题套装' ?
       `<div class="pack-list">${Object.entries(packs).map(([id,name])=>`<button class="btn" data-pack-choice="${id}" ${id!=='normal'&&!debugging()&&!user.owned?.includes(id)?'disabled':''}>${name} · ${id!=='normal'&&!debugging()&&!user.owned?.includes(id)?'未获得':(document.documentElement.dataset.pack??'normal')===id?'已装备':'装备'}</button>`).join('')}</div>` :
-      `<div class="luck"><div class="dial"><div class="wheel" style="background:conic-gradient(from ${ -step/2 }deg,${colors})">${wheel.map((w,i)=>`<b style="transform:rotate(${i*step}deg) translateY(-86px)">${label(w)}</b>`).join('')}</div></div>
+      `<select aria-label="选择转盘" data-wheel>${all.map((w,i)=>`<option value="${i}" ${i===index?"selected":""}>${esc(w.name)}</option>`).join("")}</select><div class="luck"><div class="dial"><div class="wheel" style="background:conic-gradient(from ${ -step/2 }deg,${colors})">${wheel.map((w,i)=>`<b style="transform:rotate(${i*step}deg) translateY(-86px)">${label(w)}</b>`).join('')}</div></div>
       <div><h3>奖励概率</h3>${wheel.map(w=>`<p>${label(w)}<b>${Number((w.odds*100/total).toFixed(4))}%</b></p>`).join('')}<small>商品从未拥有的款式中随机抽取。商品已集齐或主题重复时，折算为 ${money(duplicate)}。</small>
       <button class="btn primary" data-command="spin">抽一次 · ${money(spinCost)}</button></div></div>`);
 }
@@ -40,6 +41,7 @@ function homepage(h:Home, mine:boolean,id:string) {
     <section><h3>战绩 <small>水平分 ${(h.rating??1000).toFixed(2)}</small></h3>
     <table><thead><tr><th>时间</th><th>胜局 / 对局</th><th>胜率</th><th>积分</th></tr></thead><tbody>
     ${h.periods.map((p,i)=>`<tr><td>${['近 7 天','近 30 天','总计'][i]}</td><td>${p.wins} / ${p.games}</td><td>${p.games?(100*p.wins/p.games).toFixed(1)+'%':'–'}</td><td>${p.points.toFixed(2)}</td></tr>`).join('')}</tbody></table>
+    <div class="hrow"><h3>分数趋势</h3><select aria-label="统计周期" data-period><option value="7">最近 7 天</option><option value="30">最近 30 天</option><option value="0">全部历史</option></select></div><div data-chart>${trend(h,7)}</div>
     <h3>擅长卡牌</h3><p>${favorite}</p><h3>主题套装</h3><p>${h.packs.map(id=>id==='spring'?'春节':'跨年').join(' · ') || '暂无'}</p></section></div>`;
 }
 async function compress(file:File) {
@@ -64,7 +66,12 @@ export function openCommunity(id:string, initial:PublicUser | undefined, update:
   document.body.append(dialog);
   dialog.onclose=()=>dialog.remove();
   dialog.showModal();
-  let shop:Shop;
+  let shop:Shop,index=0;
+  dialog.onchange=e=>{
+    const el=e.target as HTMLSelectElement;
+    if(el.matches('[data-wheel]')&&user){if(busy){el.value=String(index);return;}index=Number(el.value);show(store(user,tab,shop,index));}
+    if(el.matches('[data-period]')&&home)dialog.querySelector('[data-chart]')!.innerHTML=trend(home,Number(el.value));
+  };
   let user=initial, tab='商品', busy=false, home:Home | undefined;
   const mine = () => !!user && id===user.id;
   function show(content:string, message='') {
@@ -80,7 +87,7 @@ export function openCommunity(id:string, initial:PublicUser | undefined, update:
     } else {
       if (!user) throw Error('请先登录');
       shop=(await httpGet('/api/board')).shop;
-      show(store(user,tab,shop),message);
+      index=Math.min(index,wheels(shop).length-1);show(store(user,tab,shop,index),message);
     }
   }
   function error(e:unknown){dialog.querySelector('output')!.textContent=e instanceof Error?e.message:'操作失败';}
@@ -96,7 +103,7 @@ export function openCommunity(id:string, initial:PublicUser | undefined, update:
     try {
       if(command==='request'){await httpPost('/api/lobby',{action:'request',id});btn.textContent='申请已发送';btn.disabled=true;return;}
       if(next){tab=next;return await load();}
-      if(packChoice){selectPack(packChoice);applyPack();update(user);return await load();}
+      if(packChoice){if(user.superAdmin)await httpPost('/api/local-action',{action:'切换主题:'+packChoice});selectPack(packChoice);applyPack();update(user);return await load();}
       if(command==='edit') {
         id=user.id;
         home=await httpGet('/api/home/'+encodeURIComponent(id));
@@ -106,7 +113,7 @@ export function openCommunity(id:string, initial:PublicUser | undefined, update:
         <button class="btn primary" data-command="profile">保存</button></div>`);
         return;
       }
-      const body:Record<string,unknown>={action:command,id:item,revision:shop?.revision};
+      const body:Record<string,unknown>={action:command,wheelIndex:index,id:item,revision:shop?.revision};
       if(command==='profile') {
         dialog.querySelectorAll<HTMLInputElement>('input[name]').forEach(el=>body[el.name]=el.value);
         const image=dialog.querySelector<HTMLInputElement>('input[type=file]')?.files?.[0];
@@ -118,11 +125,25 @@ export function openCommunity(id:string, initial:PublicUser | undefined, update:
       update(user);
       if(command==='spin') {
         const dial=dialog.querySelector<HTMLElement>('.wheel')!;
-        const animation=dial.animate([{rotate:'0deg'},{rotate:`${1440-result.index*360/shop.wheel.length}deg`}],{duration:2300,easing:'cubic-bezier(.15,.7,.1,1)',fill:'forwards'});
+        const animation=dial.animate([{rotate:'0deg'},{rotate:`${1440-result.index*360/wheels(shop)[index].wheel.length}deg`}],{duration:2300,easing:'cubic-bezier(.15,.7,.1,1)',fill:'forwards'});
         await animation.finished;
         dialog.querySelector('output')!.textContent='获得：'+result.message;
         dialog.querySelector('header strong')!.textContent=money(user.au??0);
       } else await load(result.message);
     } catch(e) {error(e);} finally {busy=false;}
   };
+}
+function trend(h:Home,days:number){
+  const history=h.history??[], start=Date.now()-days*86400000;
+  const list=history.filter(p=>!days||p.at>=start);
+  if(!list.length)return '<p>此时段暂无分数变动记录</p>';
+  const first=history.indexOf(list[0]);
+  if(first>0)list.unshift({...history[first-1],at:start});
+  const end=list[list.length-1],date=(t:number)=>new Date(t).toLocaleDateString();
+  return (['points','rating'] as const).map((k,i)=>{
+    const values=list.map(p=>p[k]),lo=values.reduce((a,b)=>Math.min(a,b)),hi=values.reduce((a,b)=>Math.max(a,b));
+    const xy=list.map((p,j)=>[10+340*(p.at-list[0].at)/(end.at-list[0].at||1),hi===lo?42:74-64*(values[j]-lo)/(hi-lo)]);
+    return `<strong>${i?'水平分':'积分'} · ${end[k].toFixed(2)}</strong><small>　${lo.toFixed(2)} ~ ${hi.toFixed(2)}</small>
+      <svg viewBox="0 0 360 84" style="display:block;width:100%;color:${i?'#9a79df':'#27999a'}"><path d="M10 10H350M10 42H350M10 74H350" stroke="currentColor" opacity=".2"/><polyline points="${xy.join(' ')}" fill="none" stroke="currentColor" stroke-width="2"/>${xy.map(([x,y],j)=>`<circle cx="${x}" cy="${y}" r="3" fill="currentColor"><title>${new Date(list[j].at).toLocaleString()} · ${values[j].toFixed(2)}</title></circle>`).join('')}</svg>`;
+  }).join('')+`<small>${date(list[0].at)} 至 ${date(end.at)}</small>`;
 }

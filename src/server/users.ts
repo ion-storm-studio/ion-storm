@@ -1,3 +1,6 @@
+import {checkpoint} from '../shared/economy.js';
+import {finishLesson} from '../shared/tutorial.js';
+import {appoint,auditView,operation,logOperation} from '../shared/audit.js';
 import { debugChanges } from '../shared/debug-user.js';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -491,6 +494,24 @@ export class UserStore {
   private users: StoredUser[] = [];
   private invitations: InvitationCode[] = [];
   social = newSocial();
+  async record(user:StoredUser|undefined,method:string,path:string,data?:Record<string,unknown>){
+    if(!user?.superAdmin)return;
+    const op=operation(method,path,data);
+    if(!op)return;
+    logOperation(this.social,user,op);
+    await this.save();
+  }
+  audit(user:StoredUser,before:number){return auditView(this.users,this.social,user,before);}
+  async appoint(user:StoredUser,id:string){
+    appoint(this.users,user,id);
+    await this.save();
+  }
+  async tutorial(user:StoredUser,stage:number,moves:number[]){
+    if(this.publicFor(user).disabled)throw Error('账号已禁用');
+    const result=finishLesson(user,stage,moves);
+    user.updatedAt=Date.now();await this.save();
+    return {...result,user:this.publicFor(user,true,user)};
+  }
   async updateSocial(user:StoredUser,command:Record<string,unknown>) {
     socialCommand(this.social,user,command,id=>!!this.userById(id));
     await this.save();
@@ -835,6 +856,7 @@ export class UserStore {
           gamesPlayed: view.gamesPlayed,
           role: view.role,
           createdAt: view.createdAt,
+          frame: user.frame,
           excluded: view.hiddenFromLeaderboard,
         };
       }),
@@ -1038,7 +1060,9 @@ export class UserStore {
     }
 
     if (patch.points !== undefined) delete debug.auCents;
+    if(debug.points!==undefined||debug.rating!==undefined)checkpoint(target,Date.now()-1);
     Object.assign(target, debug);
+    if(debug.points!==undefined||debug.rating!==undefined)checkpoint(target,Date.now());
     target.updatedAt = Date.now();
     await this.save();
     return this.publicFor(target, actor.superAdmin || actor.id === target.id, actor);
@@ -2263,7 +2287,7 @@ export class UserStore {
 
   private async ensureSuperAdmin(): Promise<void> {
     const superAdmins = this.users.filter((user) => user.superAdmin);
-    if (superAdmins.length !== 1) throw new Error("初始用户数据必须且只能包含一个超级管理员");
+    if (![1,2].includes(superAdmins.length)) throw new Error("初始用户数据必须包含一至两位超级管理员");
   }
 
   private async bootstrapSuperAdmin(): Promise<void> {
