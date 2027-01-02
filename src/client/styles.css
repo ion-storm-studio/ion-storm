@@ -4643,18 +4643,33 @@ body {
 }
 .replay-view[open] {
   display:grid;
-  grid-template-rows:auto 1fr;
+  grid-template-rows:auto auto minmax(0,1fr);
+  grid-template-columns:minmax(0,1fr);
   margin:0;
   width:100%; max-width:none;
   height:100dvh; max-height:none;
 }
+.rp-toolbar {
+  display:flex; justify-content:center; align-items:center; gap:12px;
+  padding:6px; background:var(--ui-surface); border-bottom:1px solid var(--ui-line);
+  font-size:var(--topbar-font);
+}
+.rp-toolbar fieldset,.rp-panel fieldset { border:0; padding:0; margin:0; min-width:0; }
+.rp-toolbar fieldset { display:flex; gap:6px; }
+.rp-toolbar .btn { min-width:72px; }
+.rp-toolbar #rpSettings::after { content:' ▾'; }
+.rp-toolbar #rpSettings[aria-expanded=true]::after { content:' ▴'; }
+@media (max-width:400px) {
+  .rp-toolbar { gap:8px; font-size:13px; }
+  .rp-toolbar .btn { min-width:54px; padding:0 6px; }
+}
 .rp-panel {
-  position:absolute; top:calc(100% - 4px); left:50%; transform:translateX(-50%);
-  width:min(360px,96vw); max-height:calc(100dvh - 68px); overflow:auto;
+  position:absolute; z-index:8;
+  width:min(360px,96vw); overflow:auto;
   display:grid; grid-template-columns:minmax(0,1fr); padding:14px; gap:10px;
   background:var(--ui-paper);
 }
-.rp-panel fieldset { display:grid; gap:10px; border:0; padding:0; margin:0; min-width:0; }
+.rp-panel fieldset { display:grid; gap:10px; }
 .rp-panel fieldset div,.rp-seats,.rp-cards { display:flex; gap:8px; align-items:center; }
 .rp-panel fieldset div>* { flex:1; padding:6px; }
 .rp-panel select { background:var(--ui-soft); color:inherit; border:1px solid var(--ui-line); border-radius:6px; min-width:0; padding:8px; }
@@ -4726,7 +4741,6 @@ body {
   .sol-guide .btn{padding:4px 6px;font-size:12px;min-height:26px}
   .sol-guide .lessons p{font-size:12px;line-height:1.3}
 }
-.replay-view .rp-panel{z-index:8;transform:none;max-height:calc(100dvh - 100px)}
 .replay-view [hidden]{display:none!important}
 .replay-view .zone>.rp-cards{align-content:start;min-height:0;overflow:auto}
 .replay-view .rp-seats .self-player strong{display:inline}

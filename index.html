@@ -6,8 +6,27 @@
     <link rel="preload" as="image" href="/deck.webp" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>离子风暴</title>
+    <style>
+      /* 首屏脚本还在下载时也能显示，之后复用同一条加载轨道。 */
+      #site-loading {
+        position:fixed; inset:0 0 auto; margin:0; width:100%; height:5px;
+        border:0; padding:0; overflow:hidden; pointer-events:none; z-index:2147483647;
+        background:transparent; color:var(--primary-theme-color,#226b70);
+      }
+      #site-loading::before {
+        content:""; display:block; width:55%; height:100%; border-radius:0 8px 8px 0;
+        background:linear-gradient(90deg,transparent,currentColor 65%,#60e6db 96%,#fff);
+        animation:ion-loading 1s ease-in-out infinite;
+      }
+      #site-loading[data-quick]::before { animation-duration:.32s; }
+      @keyframes ion-loading { from { transform:translateX(-100%); } to { transform:translateX(185%); } }
+      @media (prefers-reduced-motion:reduce) {
+        #site-loading::before { animation:none; width:100%; background:currentColor; }
+      }
+    </style>
   </head>
   <body>
+    <div id="site-loading" role="status" aria-label="加载中"></div>
     <div id="app"></div>
     <script type="module" src="/src/client/app.ts"></script>
   </body>
