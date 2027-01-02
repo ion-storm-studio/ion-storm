@@ -37,7 +37,15 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
   root.className = "replay-view";
   root.setAttribute("aria-label", "对局回放器");
   const bar=header('<div class="topbar-status"><div class="status-menu"><button class="status-trigger" id="rpStatus"><span class="timer" id="rpActor">回放</span> ▾</button><div class="status-menu-popover" hidden><strong>回放</strong><div id="rpStats"></div></div></div></div>').replaceAll('data-act=', 'data-rp-act=');
-  root.innerHTML = `${bar}<div class="rp-panel panel"><b>对局回放　<span id="rpProgress"></span></b>
+  const controls = `<button class="btn" data-rp-prev>上一步</button>
+    <button class="btn primary" data-rp-play>播放</button>
+    <button class="btn" data-rp-next>下一步</button>`;
+  root.innerHTML = `${bar}
+    <div class="rp-toolbar" hidden>
+      <fieldset aria-label="回放控制" disabled>${controls}</fieldset>
+      <button class="btn" id="rpSettings" aria-controls="rpPanel" aria-expanded="true">回放设置</button>
+    </div>
+    <div class="rp-panel panel" id="rpPanel"><b>对局回放　<span id="rpProgress"></span></b>
       <button class="btn" id="rpImport">导入对局记录</button><input hidden type="file" accept=".csv,text/csv" />
       <select id="rpCloud" aria-label="云端对局" hidden><option value="">选择云端对局</option></select>
       <small role="status"></small>
@@ -45,7 +53,7 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
         <div><select id="rpMode" aria-label="回放模式"><option value="step">分步</option><option value="real">实时</option></select>
         <select id="rpSpeed" aria-label="播放倍速">${[0.25,0.5,1,1.5,2,4,8].map(n => `<option value="${n}" ${n===1?"selected":""}>${n}×</option>`).join("")}</select></div>
         <input type="range" min="0" value="0" aria-label="回放进度" />
-        <div><button class="btn" id="rpPrev">上一步</button><button class="btn primary" id="rpPlay">播放</button><button class="btn" id="rpNext">下一步</button></div>
+        <div>${controls}</div>
       </fieldset><button class="btn" id="rpExit">退出回放</button>
     </div>
     <main class="layout playing"></main><dialog class="rp-hand"><button class="btn">关闭</button><section></section></dialog>`;
@@ -56,15 +64,33 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
   const mode = get<HTMLSelectElement>("#rpMode");
   const speed = get<HTMLSelectElement>("#rpSpeed");
   const range = get<HTMLInputElement>("input[type=range]");
-  const menu=get('.rp-panel'),info=get('.status-menu-popover');
-  const trigger=get('[data-rp-act="open-replay"]');
-  const place=()=>{
-    const rect=trigger.getBoundingClientRect();
-    menu.style.top=(get('.topbar').offsetHeight+6)+'px';
-    menu.style.left=Math.max(0,Math.min(innerWidth-menu.offsetWidth,rect.right-menu.offsetWidth))+'px';
+  const toolbar = get('.rp-toolbar'), settings = get('#rpSettings');
+  const menu = get('.rp-panel'), info = get('.status-menu-popover');
+  const trigger = get('[data-rp-act="open-replay"]');
+  const groups = Array.from(root.querySelectorAll<HTMLFieldSetElement>('.rp-toolbar fieldset, .rp-panel fieldset'), field => ({
+    field,
+    prev: field.querySelector<HTMLButtonElement>('[data-rp-prev]')!,
+    play: field.querySelector<HTMLButtonElement>('[data-rp-play]')!,
+    next: field.querySelector<HTMLButtonElement>('[data-rp-next]')!,
+  }));
+  const place = () => {
+    if (menu.hidden) return;
+    const anchor = toolbar.hidden ? trigger : settings;
+    const top = get('.topbar').offsetHeight + toolbar.offsetHeight + 6;
+    menu.style.top = `${top}px`;
+    menu.style.maxHeight = `calc(100dvh - ${top + 6}px)`;
+    menu.style.left = `${Math.max(0, Math.min(innerWidth, anchor.getBoundingClientRect().right) - menu.offsetWidth)}px`;
   };
-  trigger.onclick=()=>{info.hidden=true;menu.hidden=!menu.hidden;place();};
-  get('#rpStatus').onclick=()=>{menu.hidden=true;info.hidden=!info.hidden;};
+  function showMenu(open: boolean) {
+    menu.hidden = !open;
+    settings.setAttribute('aria-expanded', String(open));
+    if (open) {
+      info.hidden = true;
+      place();
+    }
+  }
+  trigger.onclick = settings.onclick = () => showMenu(menu.hidden);
+  get('#rpStatus').onclick = () => { showMenu(false); info.hidden = !info.hidden; };
   root.querySelectorAll<HTMLElement>('[data-rp-act]').forEach(el=>{
     if(el!==trigger)el.onclick=()=>{root.close();void navigate(el.dataset.rpAct!);};
   });
@@ -103,10 +129,17 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
     get("#rpProgress").textContent = `${index+1} / ${frames.length}`;
     status.textContent = note || String(game.log[0] ?? "");
     range.value = String(index);
-    get<HTMLButtonElement>("#rpPrev").disabled = index === 0;
-    get<HTMLButtonElement>("#rpNext").disabled = index === frames.length-1;
-    get("#rpPlay").textContent = playing ? "暂停" : index === frames.length-1 ? "重播" : "播放";
+    updateControls();
     if (hand.open) showHand();
+  }
+
+  function updateControls() {
+    const last = index === frames.length - 1;
+    for (const { prev, play, next } of groups) {
+      prev.disabled = index === 0;
+      next.disabled = last;
+      play.textContent = playing ? "暂停" : last ? "重播" : "播放";
+    }
   }
 
   function pause() {
@@ -133,17 +166,20 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
     elapsed = 0;
     renderFrame();
   }
-  get("#rpPrev").onclick = () => seek(index-1);
-  get("#rpNext").onclick = () => seek(index+1);
   range.oninput = () => seek(Number(range.value));
-  get("#rpPlay").onclick = () => {
+  function togglePlayback() {
     if (playing) pause();
     else {
       if (index === frames.length-1) seek(0);
       playing = true;
     }
     schedule();
-  };
+  }
+  for (const { prev, play, next } of groups) {
+    prev.onclick = () => seek(index-1);
+    next.onclick = () => seek(index+1);
+    play.onclick = togglePlayback;
+  }
   mode.onchange = speed.onchange = event => {
     const resume = playing;
     pause();
@@ -152,7 +188,8 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
     schedule();
   };
   board.onclick = event => {
-    menu.hidden=info.hidden=true;
+    showMenu(false);
+    info.hidden = true;
     if((event.target as Element).closest('[data-log]')){
       const old=root.querySelector('.log-panel');if(old)return old.remove();
       root.insertAdjacentHTML('beforeend',`<aside class="log-panel panel" id="gameLogPanel" role="dialog"><div class="modal-head"><b>对局记录</b><button class="btn">关闭</button></div><div class="log">${frames[index].game.log.map(text).join('<br>')}</div></aside>`);
@@ -175,7 +212,8 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
   async function load(source: Promise<Frame[]>) {
     const token = ++request;
     pause();
-    get<HTMLFieldSetElement>("fieldset").disabled = true;
+    updateControls();
+    for (const { field } of groups) field.disabled = true;
     status.textContent = "正在读取…";
     try {
       const next = await source;
@@ -183,13 +221,18 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
       frames = next;
       view = accountId ? Math.max(0, frames[0].game.players.findIndex(p => p.accountId === accountId)) : 0;
       range.max = String(frames.length-1);
-      seek(0);menu.hidden=true;
+      seek(0);
+      toolbar.hidden = false;
+      info.hidden = true;
+      showMenu(false);
     } catch (error) {
       if (token !== request) return;
       cloud.value = "";
       status.textContent = error instanceof Error && error.message.startsWith("记录没有") ? error.message : "无法读取回放，请检查文件格式或记录是否完整。";
     } finally {
-      if (token === request) get<HTMLFieldSetElement>("fieldset").disabled = !frames.length;
+      if (token === request) {
+        for (const { field } of groups) field.disabled = !frames.length;
+      }
     }
   }
   get("#rpImport").onclick = () => file.click();
