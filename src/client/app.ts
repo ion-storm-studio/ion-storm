@@ -2,6 +2,8 @@ import {chemistAvatar,openGuide,Tutorial} from './guide.js';
 import {createElement, House, RefreshCw, Link2, UserPlus, Bot, Plus, Settings, Check} from 'lucide';
 import { checkDebugOwner, debugging } from './festival.js';
 import { apiFetch } from './mobile.js';
+import { pulseLoading, setLoadingInGame, withLoading } from './loading.js';
+import { prefetchCommunity } from './community-data.js';
 import { avatar, openCommunity } from './community.js';
 import "./styles.css";
 import "./festival.css";
@@ -233,12 +235,9 @@ async function loadEnabledCustomPresets(force = false): Promise<void> {
   if (!currentUser || (enabledCustomPresetsLoading && !force)) return;
   enabledCustomPresetsLoading = true;
   try {
-    const response = await apiFetch("/api/custom-presets/enabled", { headers: authHeaders(false) });
-    if (response.ok) {
-      const data = (await response.json()) as { presets?: CustomPresetMeta[] };
-      enabledCustomPresets = Array.isArray(data.presets) ? data.presets : [];
-      if (force) enabledCustomPresetRules.clear();
-    }
+    const data = await httpGet("/api/custom-presets/enabled");
+    enabledCustomPresets = Array.isArray(data.presets) ? data.presets : [];
+    if (force) enabledCustomPresetRules.clear();
   } catch {
     // 忽略网络错误，预设选择器按空列表渲染
   } finally {
@@ -256,12 +255,11 @@ async function loadEnabledCustomPresets(force = false): Promise<void> {
 async function loadEnabledCustomPresetRules(id: string): Promise<ResolvedCustomRules> {
   const cached = enabledCustomPresetRules.get(id);
   if (cached) return cached;
-  const response = await apiFetch(`/api/custom-presets/enabled/${encodeURIComponent(id)}`, { headers: authHeaders(false) });
-  const data = await response.json().catch(() => ({})) as {
+  const data = await httpGet(`/api/custom-presets/enabled/${encodeURIComponent(id)}`) as {
     error?: string;
     rules?: ResolvedCustomRules;
   };
-  if (!response.ok || !data.rules) throw new Error(data.error ?? "加载预设规则失败");
+  if (!data.rules) throw new Error(data.error ?? "加载预设规则失败");
   const hash = canonicalCustomRulesHash(data.rules);
   enabledCustomPresetRules.set(id, data.rules);
   customRulesCache.set(hash, data.rules);
@@ -400,9 +398,7 @@ async function loadRoomCustomRules(code: string, expectedHash?: string | null): 
   const existing = customRulesLoadRequests.get(requestKey);
   if (existing) return existing;
   const request = (async () => {
-    const res = await apiFetch(`/api/rooms/${encodeURIComponent(code)}/rules`, { headers: authHeaders() });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data?.error ?? "加载房间规则失败");
+    const data = await httpGet(`/api/rooms/${encodeURIComponent(code)}/rules`);
     const rules = data?.rules as ResolvedCustomRules | undefined;
     if (!rules) throw new Error("该房间没有自定义规则快照");
     const hash = typeof data?.hash === "string" ? data.hash : canonicalCustomRulesHash(rules);
@@ -1073,6 +1069,7 @@ function renderProfileModal(): string {
 // 既没有闪现，也不再有「飞行期间界面被冻 300ms」和「渲染被吞掉」这一类副作用。
 
 function render(): void {
+  setLoadingInGame(!!game || isOnlineGameRunning());
   document.documentElement.dataset.deck = currentUser?.back ?? '';
   const back=currentUser?.back;
   if(back?.match(/^back_[0-9a-f]{6}$/)) document.documentElement.style.setProperty('--shop-back','linear-gradient(45deg,#16172c,#'+back.slice(5)+')');
@@ -1162,6 +1159,7 @@ function render(): void {
   modalDepth = (modalLayer ? 1 : 0) + (dialogLayer ? 1 : 0) + (passwordLayer ? 1 : 0) + (exchangeLayer ? 1 : 0) + (winLayer ? 1 : 0);
   const lastRenderedDepth = Number(app.dataset.lastRenderedDepth || 0);
   const hasModalBackdrop = app.querySelector(".modal-backdrop") !== null;
+  if (modalDepth > lastRenderedDepth) pulseLoading();
   app.classList.toggle("modal-entering", hasModalBackdrop && modalDepth > lastRenderedDepth);
   app.dataset.lastRenderedDepth = String(modalDepth);
   // 浮层记录跟上当前层级：多一层压一条（返回键就能一层层关），少一层退一条。
@@ -3296,7 +3294,7 @@ function bind(): void {
     const file = (event.currentTarget as HTMLInputElement).files?.[0];
     if (!file) return;
     try {
-      const text = await file.text();
+      const text = await withLoading(file.text());
       const parsed = JSON.parse(text) as unknown;
       dialog = { ...dialog, draft: rulesDraftFromImportedSource(parsed), jsonRevision: (dialog.jsonRevision ?? 0) + 1, error: undefined };
     } catch (error) {
@@ -3448,6 +3446,7 @@ function returnHome(){
 }
 
 async function handleAct(action: string, el?: HTMLElement): Promise<void> {
+  if (action.startsWith('open-') || action === 'settings-tab') pulseLoading();
   if(currentUser?.superAdmin && el)void httpPost('/api/local-action',{action,id:el.dataset.account??el.dataset.userId??el.dataset.tab}).catch(()=>toast('操作日志写入失败'));
   if(action==='go-home'){
     if(room){
@@ -3468,7 +3467,8 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     accountMenuOpen = false;
     const id = action === 'community-shop' ? '' : el?.dataset.account || currentUser?.id;
     if (id === undefined) return;
-    render();
+    app.querySelector('.account-menu-popover')?.remove();
+    app.querySelector('.account-chip')?.setAttribute('aria-expanded', 'false');
     openCommunity(id,currentUser,user=>{ currentUser = user; render(); });
     return;
   }
@@ -3534,6 +3534,7 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
   }
   if (action === "toggle-account-menu") {
     accountMenuOpen = !accountMenuOpen;
+    if (accountMenuOpen && currentUser && !game) prefetchCommunity(currentUser);
     statusMenuOpen = false;
     render();
   }
@@ -3624,7 +3625,7 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     await deleteUserFromDialog(el?.dataset.userId ?? "");
   }
   if (action === "download-users-csv") {
-    await downloadUsersCsv();
+    await withLoading(downloadUsersCsv());
   }
   if (action === "new-invite") {
     dialog = { kind: "edit-invite" };
@@ -3733,7 +3734,7 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     await submitTicketReview(el?.dataset.requestId ?? "");
   }
   if (action === "download-security-log") {
-    await downloadSecurityLog(el?.dataset.logId ?? "");
+    await withLoading(downloadSecurityLog(el?.dataset.logId ?? ""));
   }
   if (action === "submit-request") {
     await submitRequestFromDialog();
@@ -3866,7 +3867,7 @@ async function handleAct(action: string, el?: HTMLElement): Promise<void> {
     render();
   }
   if (action === "modal-submit") {
-    await submitModal();
+    await withLoading(submitModal());
   }
   if (action === "copy-room-link" && room) {
     if (await copyText(`${location.origin}/room/${room.code}`)) {
@@ -4419,7 +4420,11 @@ async function submitModal(): Promise<void> {
   }
 }
 
-async function joinRoom(code: string, botsToAdd = 0,password="",invited=false): Promise<void> {
+function joinRoom(code: string, botsToAdd = 0,password="",invited=false): Promise<void> {
+  return withLoading(joinRoomRequest(code, botsToAdd, password, invited));
+}
+
+async function joinRoomRequest(code: string, botsToAdd: number, password: string, invited: boolean): Promise<void> {
   const joinVersion = ++roomJoinVersion;
   const res = await apiFetch(`/api/rooms/${code}/join`, {
     method: "POST",

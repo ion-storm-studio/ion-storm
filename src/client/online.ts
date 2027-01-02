@@ -19,6 +19,7 @@
  * 本模块顶层不调用 getBridge()（只在函数体内调用），所以模块求值顺序不影响正确性。
  */
 import { apiFetch, endpoint } from './mobile.js';
+import { withLoading } from './loading.js';
 import { getBridge } from "./context.js";
 import { toast } from "./dom.js";
 
@@ -60,36 +61,37 @@ export async function readJsonResponse(res: Response): Promise<any> {
   return data;
 }
 
-export async function httpGet(path: string) {
-  const res = await apiFetch(path, { headers: authHeaders(false) });
-  return readJsonResponse(res);
+function requestJson(path: string, init: RequestInit, background = false) {
+  const task = apiFetch(path, init).then(readJsonResponse);
+  return background ? task : withLoading(task);
+}
+
+export async function httpGet(path: string, options: { background?: boolean } = {}) {
+  return requestJson(path, { headers: authHeaders(false) }, options.background);
 }
 
 export async function httpPost(path: string, body: Record<string, unknown>) {
-  const res = await apiFetch(path, {
+  return requestJson(path, {
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify(body),
-  });
-  return readJsonResponse(res);
+  }, path === '/api/local-action' || path === '/api/replays');
 }
 
 export async function httpPatch(path: string, body: Record<string, unknown>) {
-  const res = await apiFetch(path, {
+  return requestJson(path, {
     method: "PATCH",
     headers: authHeaders(),
     body: JSON.stringify(body),
   });
-  return readJsonResponse(res);
 }
 
 export async function httpDelete(path: string, body?: unknown) {
-  const res = await apiFetch(path, {
+  return requestJson(path, {
     method: "DELETE",
     headers: authHeaders(Boolean(body)),
     body: body ? JSON.stringify(body) : undefined,
   });
-  return readJsonResponse(res);
 }
 
 /** 读出 localStorage 里的设备 id；没有或格式不对就生成一个并写回去。 */
@@ -343,6 +345,7 @@ async function pollRoomState(code: string, contextVersion = getBridge().gameCont
     try {
       const data = await httpGet(
         `/api/rooms/${code}/state?playerId=${encodeURIComponent(playerId)}${includePresence ? "&presence=1" : ""}`,
+        { background: true },
       );
       if (!getBridge().isOnlineContext(code, contextVersion)) return;
       getBridge().applyServerPayload(data);
