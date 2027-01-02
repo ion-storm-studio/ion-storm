@@ -4,6 +4,7 @@ export interface LeaderboardSource {
   id: string;
   nickname: string;
   frame?: string;
+  avatarKey?: string;
   nicknameColor: string;
   username: string;
   points: number;
@@ -18,6 +19,7 @@ export interface LeaderboardEntry {
   id: string;
   nickname: string;
   frame?: string;
+  avatarKey?: string;
   nicknameColor: string;
   username: string;
   points: number;
@@ -57,6 +59,7 @@ export function buildLeaderboard(sources: LeaderboardSource[], currentUserId: st
       id: source.id,
       nickname: source.nickname,
       frame: source.frame,
+      avatarKey: source.avatarKey,
       nicknameColor: source.nicknameColor,
       username: source.username,
       points: source.points,

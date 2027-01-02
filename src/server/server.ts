@@ -20,6 +20,7 @@ import { CUSTOM_LIMITS, canonicalCustomRulesHash, customRulesSourceForRoom, requ
 import { resolveCustomMaxBaseBet, resolveCustomSettlementCap, setupPlayersRange } from "../shared/custom-limits.js";
 import { calculateAwards } from '../shared/personal-score.js';
 import { publicStats } from '../shared/economy.js';
+import { outdated,release,download,upgradeRequired } from '../shared/android.js';
 import { PLATFORM_PRESET } from "../shared/generated/custom-json.generated.js";
 import { decodeStaticRequestPath, isProtectedAdvancedAiAssetPath, safeCookieValue } from "../shared/http-security.js";
 import { isCustomGame, normalizeRulesetMode } from "../shared/types.js";
@@ -75,10 +76,11 @@ const winMusicJsonParser = express.json({ limit: 14 * 1024 * 1024 });
 app.use((req, res, next) => {
   if (req.headers.origin === 'https://localhost' && req.path.startsWith('/api/')) {
     res.set('Access-Control-Allow-Origin','https://localhost');
-    res.set('Access-Control-Allow-Headers','Authorization, Content-Type, X-Ion-Device-Id, X-Ion-Browser-Fingerprint');
+    res.set('Access-Control-Allow-Headers','Authorization, Content-Type, X-Ion-Device-Id, X-Ion-Browser-Fingerprint, X-Ion-Android-Build');
     res.set('Access-Control-Allow-Methods','GET, POST, PATCH, DELETE, OPTIONS');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
   }
+  if(outdated(req.headers.origin,req.get('X-Ion-Android-Build'),req.path))return res.status(426).json(upgradeRequired);
   if (req.method === "POST" && /^\/api\/users\/[^/]+\/music$/.test(req.path)) {
     return winMusicJsonParser(req, res, next);
   }
@@ -91,6 +93,12 @@ app.use((req, res, next) => {
   return defaultJsonParser(req, res, next);
 });
 
+app.get('/api/android-version',(_req,res)=>res.set('Cache-Control','no-store').json({...release,download}));
+app.get('/api/avatar/:key',(req,res)=>{
+  const data=users.avatar(req.params.key);
+  if(!data)return res.sendStatus(404);
+  res.type('image/jpeg').set('X-Content-Type-Options','nosniff').set('Cache-Control','public,max-age=86400').send(Buffer.from(data.split(',')[1],'base64'));
+});
 app.use('/api',async(req,res,next)=>{
   try{
     const actor=await authFromRequest(req);
@@ -1135,7 +1143,8 @@ async function requireActor(req: Request): Promise<StoredUser> {
   return actor;
 }
 
-wss.on("connection", (socket) => {
+wss.on("connection", (socket,req) => {
+  if(outdated(req.headers.origin,new URL(req.url??'/', 'http://localhost').searchParams.get('androidBuild'),'/ws'))return socket.close(1008,'Update required');
   const pendingSockets = [...sockets.values()].filter((meta) => !meta.playerId).length;
   if (sockets.size >= MAX_WEBSOCKETS || pendingSockets >= MAX_PENDING_WEBSOCKETS) {
     socket.close(1013, "WebSocket capacity reached");
@@ -1602,7 +1611,7 @@ async function editRoom(
   requestedCustomRules?: unknown,
 ): Promise<void> {
   if (room.creatorAccountId !== actor.id) throw new Error("只有房间创建者可以修改房间");
-  if (room.duelMode) throw new Error("决斗模式房间不能编辑设置");
+  if (room.duelMode && room.game && room.game.status !== 'ended') throw new Error('决斗进行中不能修改房间');
   const customMode = (room.rulesetMode ?? "classic") === "custom";
   if (requestedCustomRules !== undefined && !customMode) throw new Error("经典房间不支持自定义规则");
   let nextCustomRules: ResolvedCustomRules | undefined;
@@ -1660,6 +1669,7 @@ async function editRoom(
   const turnTimeLimitSec = cleanRoomTimeLimitSec(requestedTurnTimeLimitSec, "出牌时间");
   const openingExchangeSec = cleanRoomTimeLimitSec(requestedOpeningExchangeSec, "换牌时间");
   room.capacity = requestedCapacity;
+  room.duelMode = false;
   room.baseBet = baseBet;
   room.initialHandSize = initialHandSize;
   room.turnTimeLimitSec = turnTimeLimitSec;

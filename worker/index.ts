@@ -32,6 +32,8 @@ import {
   type CustomSettlementCapRule,
 } from "../src/shared/custom-limits.js";
 import { awardPlayer, balance, trade, wallet, publicStats, type Economy } from '../src/shared/economy.js';
+import { avatarChange } from '../src/shared/avatar.js';
+import { outdated,release,download,upgradeRequired } from '../src/shared/android.js';
 import { calculateAwards, type Award } from '../src/shared/personal-score.js';
 import { PLATFORM_PRESET } from "../src/shared/generated/custom-json.generated.js";
 import { decodeStaticRequestPath, isProtectedAdvancedAiAssetPath, safeCookieValue } from "../src/shared/http-security.js";
@@ -404,6 +406,7 @@ const ROLE_COLORS: Record<UserRole, string> = {
   normal: "#000000",
 };
 const memory = {
+  avatars:new Map<string,string>(),
   adminState: defaultAdminState(),
   rooms: new Map<string, Room>(),
   sessions: new Map<string, string>(),
@@ -419,6 +422,7 @@ export default {
     }
     const url = new URL(request.url);
     if (url.pathname === "/ws") {
+      if(outdated(request.headers.get('Origin'),url.searchParams.get('androidBuild'),'/ws'))return json(upgradeRequired,426);
       if (!isWebSocketUpgradeRequest(request)) return json({ error: "WebSocket Upgrade required" }, 426);
       const code = url.searchParams.get("code")?.trim() ?? "";
       if (!/^\d+$/.test(code)) return json({ error: "房间号必须是数字" }, 400);
@@ -432,17 +436,32 @@ export default {
         if (!native) return response;
         const result = new Response(response.body, response);
         result.headers.set('Access-Control-Allow-Origin','https://localhost');
-        result.headers.set('Access-Control-Allow-Headers','Authorization, Content-Type, X-Ion-Device-Id, X-Ion-Browser-Fingerprint');
+        result.headers.set('Access-Control-Allow-Headers','Authorization, Content-Type, X-Ion-Device-Id, X-Ion-Browser-Fingerprint, X-Ion-Android-Build');
         result.headers.set('Access-Control-Allow-Methods','GET, POST, PATCH, DELETE, OPTIONS');
         result.headers.append('Vary','Origin');
         return result;
       };
       if (native && request.method === 'OPTIONS') return cors(new Response(null, {status:204}));
+      if(outdated(request.headers.get('Origin'),request.headers.get('X-Ion-Android-Build'),url.pathname))return cors(json(upgradeRequired,426));
+      if(url.pathname==='/api/android-version')return cors(Response.json({...release,download},{headers:{'Cache-Control':'no-store'}}));
       try {
+        if(request.method==='GET' && /^\/api\/avatar\/[a-f0-9-]{36}$/.test(url.pathname)){
+          if(!env.ION_ACCOUNT_STATE)return cors(avatarResponse(memory.avatars.get('avatar:'+url.pathname.slice(12))));
+          const stub = env.ION_ACCOUNT_STATE.get(env.ION_ACCOUNT_STATE.idFromName('global'));
+          return cors(await stub.fetch(request));
+        }
         return cors(await handleApi(request, env, url));
       } catch (error) {
         return cors(json({ error: error instanceof Error ? error.message : "请求失败" }, 400));
       }
+    }
+    if(url.pathname===`/IonStorm-${release.version}.apk`){
+      const asset=await env.ASSETS?.fetch(request);
+      if(!asset||asset.headers.get('Content-Type')?.includes('text/html'))return new Response(null,{status:404});
+      const headers=new Headers(asset.headers);
+      headers.set('Content-Type','application/vnd.android.package-archive');
+      headers.set('Content-Disposition',`attachment; filename="IonStorm-${release.version}.apk"`);
+      return new Response(asset.body,{status:asset.status,headers});
     }
     const normalizedAssetPath = decodeStaticRequestPath(url.pathname);
     if (normalizedAssetPath === undefined) return new Response(null, { status: 400 });
@@ -459,6 +478,11 @@ export default {
     return env.ASSETS?.fetch(request) ?? new Response("Worker assets binding is not configured", { status: 503 });
   },
 };
+
+function avatarResponse(data?:string){
+  if(!data)return new Response(null,{status:404});
+  return new Response(Uint8Array.from(atob(data.split(',')[1]),s=>s.charCodeAt(0)),{headers:{'Content-Type':'image/jpeg','X-Content-Type-Options':'nosniff','Cache-Control':'public,max-age=86400'}});
+}
 
 export class AccountState {
   private operationQueue: Promise<void> = Promise.resolve();
@@ -484,6 +508,10 @@ export class AccountState {
 
   private async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if(url.pathname.startsWith('/api/avatar/')) {
+      const data=await this.state.storage.get<string>('avatar:'+url.pathname.slice(12));
+      return avatarResponse(data);
+    }
     const payload = normalizeAdminState((await this.state.storage.get<AdminStatePayload>("state")) ?? defaultAdminState());
     if (migrateWorkerUserSecrets(payload, this.env)) await this.state.storage.put("state", payload);
     if (request.method === "GET") {
@@ -644,9 +672,15 @@ export class AccountState {
     if (url.pathname === '/users/shop') {
       const user = payload.users.find(u => u.id === body.actorUserId);
       if (!user) throw Error('请先登录');
+      const change=avatarChange(body), previous=user.avatarKey;
       const result = trade(user,body,unbiasedWorkerRandom,payload.social.shop);
+      if(change){
+        if(change.key)await this.state.storage.put('avatar:'+change.key,change.data);
+        user.avatarKey=change.key;
+      }
       user.updatedAt = Date.now();
       await this.state.storage.put('state',payload);
+      if(change && previous)await this.state.storage.delete?.('avatar:'+previous);
       return json(result);
     }
     if (url.pathname === "/users/settle") {
@@ -1874,10 +1908,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       String(request.headers.get("x-ion-device-id") ?? ""),
       String(request.headers.get("x-ion-browser-fingerprint") ?? ""),
       body?.reservedRoomCode === undefined ? undefined : String(body.reservedRoomCode),
+      request.headers.get('Origin')==='https://localhost',
     );
     return json(result);
   }
-  if (url.pathname === "/api/auth/login" && method === "POST") return json(await login(env, String(body?.username ?? ""), String(body?.password ?? "")));
+  if (url.pathname === "/api/auth/login" && method === "POST") return json(await login(env, String(body?.username ?? ""), String(body?.password ?? ""), request.headers.get('Origin')==='https://localhost'));
   if (url.pathname === "/api/auth/logout" && method === "POST") {
     if (token) await deleteSession(env, token);
     return json({ ok: true });
@@ -1988,6 +2023,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         role: view.role,
         createdAt: view.createdAt,
         frame: user.frame,
+        avatarKey: user.avatarKey,
         excluded: view.hiddenFromLeaderboard,
       };
     });
@@ -2614,6 +2650,7 @@ async function register(
   deviceIdInput?: string,
   browserFingerprintInput?: string,
   reservedRoomCodeInput?: string,
+  native=false,
 ) {
   const clean = validateUsername(username);
   const cleanNickname = validateNickname(nickname ?? clean);
@@ -2658,10 +2695,10 @@ async function register(
     reservedRoomCode: reservedRoomCodeInput,
   });
   await hydrateAdminState(env);
-  return issueAuth(env, result.user as StoredUser);
+  return issueAuth(env, result.user as StoredUser,native);
 }
 
-async function login(env: Env, username: string, password: string) {
+async function login(env: Env, username: string, password: string,native=false) {
   const users = await loadUsers(env);
   const user = users.find((item) => item.usernameLookup === lookup(env, username));
   if (!user || !verifyPassword(password, user.passwordHash)) throw new Error("用户名或密码错误");
@@ -2670,12 +2707,12 @@ async function login(env: Env, username: string, password: string) {
   user.lastLoginAt = Date.now();
   user.updatedAt = Date.now();
   await saveUser(env, user, baseUpdatedAt);
-  return issueAuth(env, user);
+  return issueAuth(env, user,native);
 }
 
-async function issueAuth(env: Env, user: StoredUser) {
+async function issueAuth(env: Env, user: StoredUser,native=false) {
   const token = randomBytes(32).toString("base64url");
-  await putSession(env, token, user.id, user.sessionVersion ?? 0);
+  await putSession(env, token, user.id, user.sessionVersion ?? 0,native);
   return { token, user: publicUser(env, user, true, true) };
 }
 
@@ -3071,6 +3108,7 @@ function profileFor(env: Env, user: StoredUser): PlayerProfile {
     hasAdvancedPerk: view.hasAdvancedPerk,
     points: view.points,
     rating: view.rating, frame: view.frame,
+    avatarKey: view.avatarKey,
   };
 }
 
@@ -3603,7 +3641,7 @@ function editRoom(
   requestedCustomRules?: unknown,
 ): void {
   if (room.creatorAccountId !== actor.id) throw new Error("只有房间创建者可以修改房间");
-  if (room.duelMode) throw new Error("决斗模式房间不能编辑设置");
+  if (room.duelMode && room.game && room.game.status !== 'ended') throw new Error('决斗进行中不能修改房间');
   const customMode = (room.rulesetMode ?? "classic") === "custom";
   if (requestedCustomRules !== undefined && !customMode) throw new Error("经典房间不支持自定义规则");
   let nextCustomRules: ResolvedCustomRules | undefined;
@@ -3659,6 +3697,7 @@ function editRoom(
   const turnTimeLimitSec = cleanRoomTimeLimitSec(requestedTurnTimeLimitSec, "出牌时间");
   const openingExchangeSec = cleanRoomTimeLimitSec(requestedOpeningExchangeSec, "换牌时间");
   room.capacity = requestedCapacity;
+  room.duelMode = false;
   room.baseBet = baseBet;
   room.initialHandSize = initialHandSize;
   room.turnTimeLimitSec = turnTimeLimitSec;
@@ -3960,9 +3999,9 @@ async function userForToken(env: Env, token: string): Promise<StoredUser | undef
   return user && (user.sessionVersion ?? 0) === session.sessionVersion ? user : undefined;
 }
 
-async function putSession(env: Env, token: string, userId: string, sessionVersion: number): Promise<void> {
+async function putSession(env: Env, token: string, userId: string, sessionVersion: number,native:boolean): Promise<void> {
   const payload = JSON.stringify({ userId, sessionVersion });
-  if (env.ION_SESSIONS) await env.ION_SESSIONS.put(`session:${token}`, payload, { expirationTtl: SESSION_TTL_SECONDS });
+  if (env.ION_SESSIONS) await env.ION_SESSIONS.put(`session:${token}`, payload, { expirationTtl: native?90*86400:SESSION_TTL_SECONDS });
   else memory.sessions.set(token, payload);
 }
 
@@ -4444,9 +4483,11 @@ async function adminStateMutation(env: Env, path: string, body: Record<string, u
   } else {
     const localState: DurableObjectState = {
       storage: {
-        get: async <T>(_key: string) => structuredClone(memory.adminState) as T,
-        put: async (_key, value) => {
-          memory.adminState = value as AdminStatePayload;
+        get: async <T>(key: string) => (key==='state'?structuredClone(memory.adminState):memory.avatars.get(key)) as T,
+        delete: async key=>memory.avatars.delete(key),
+        put: async (key, value) => {
+          if(key==='state')memory.adminState = value as AdminStatePayload;
+          else memory.avatars.set(key,String(value));
         },
       },
     };

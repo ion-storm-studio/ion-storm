@@ -52,7 +52,9 @@ const ROLE_COLORS: Record<UserRole, string> = {
   normal: "#000000",
 };
 
+import { avatarChange } from '../shared/avatar.js';
 export interface StoredUser extends Economy {
+  avatarData?: string;
   id: string;
   usernameEncrypted: string;
   usernameLookup: string;
@@ -305,6 +307,7 @@ export interface PublicUser {
   rating?: number;
   owned?: string[];
   frame?: string;
+  avatarKey?: string;
   back?: string;
   id: string;
   username: string;
@@ -755,6 +758,7 @@ export class UserStore {
       points: view.points,
       rating: view.rating,
       frame: view.frame,
+      avatarKey: view.avatarKey,
     };
   }
 
@@ -857,6 +861,7 @@ export class UserStore {
           role: view.role,
           createdAt: view.createdAt,
           frame: user.frame,
+          avatarKey: user.avatarKey,
           excluded: view.hiddenFromLeaderboard,
         };
       }),
@@ -1097,7 +1102,9 @@ export class UserStore {
   }
 
   async shop(user: StoredUser, command: Record<string,unknown>) {
+    const change = avatarChange(command);
     const result = trade(user, command, n => randomInt(n), this.social.shop);
+    if(change){user.avatarData=change.data; user.avatarKey=change.key;}
     user.updatedAt = Date.now();
     await this.save();
     return result;
@@ -1939,6 +1946,8 @@ export class UserStore {
     };
     return [JSON.stringify(header), ...incident.events.map((event) => JSON.stringify(event))].join("\n");
   }
+
+  avatar(key:string) {return this.users.find(u=>u.avatarKey===key)?.avatarData;}
 
   private async issueAuth(user: StoredUser): Promise<AuthResult> {
     const token = randomBytes(32).toString("base64url");

@@ -3787,9 +3787,6 @@ button:disabled {
     .topbar>.top-actions .account-chip {
       max-width:84px;
     }
-    .status-trigger .timer span {
-      display:none;
-    }
   }
   .btn,.action-btn,.player-kick {
     min-height:44px;
@@ -4687,7 +4684,7 @@ body {
 .topbar .room-icons .btn{display:grid;flex:1;place-items:center;position:relative;padding:7px;min-width:34px}
 .room-icons svg{width:19px;height:19px}
 .room-icons svg+svg{width:12px;height:12px;position:absolute;top:0;right:1px;stroke-width:3}
-.player.seat-ready{outline:2px solid #22aa87;box-shadow:0 0 12px #22aa8760;background:color-mix(in srgb,#22aa87 14%,var(--ui-surface))!important}
+.player.seat-ready{outline:2px solid #22aa87;outline-offset:-2px;box-shadow:inset 0 0 10px #22aa8730;background:color-mix(in srgb,#22aa87 14%,var(--ui-surface))!important}
 .settings-dialog .settings-tabs{flex-wrap:wrap}
 .status-menu-popover>.btn,.status-menu-popover .room-exit{width:100%}
 .topbar>.top-actions>.btn{padding:8px 9px;white-space:nowrap}
@@ -4782,4 +4779,66 @@ body {
   .lesson-layout .tutorial-controls{max-width:42%;margin:0}
   .lesson-layout .tutorial-controls .btn{font-size:12px;padding:4px}
   .lesson-layout .opponents-row>.player{min-height:0;padding:2px 5px}
+}
+.handbar [data-card]{touch-action:manipulation}
+.shell .layout.lesson-layout.playing{grid-template-rows:auto minmax(0,1fr) auto auto}
+.account-avatar>img{display:block;width:100%;height:100%;border-radius:inherit;object-fit:cover}
+@media(max-width:1000px),(max-height:520px){
+  .shell:has(.layout.playing){height:100dvh;min-height:0}
+  .shell .topbar:has(>.top-actions){display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;padding:5px 7px}
+  .shell .topbar:has(>.top-actions)::after,.shell .topbar>.brand>div,.shell .topbar .hanging-lamp{display:none}
+  .shell .topbar>.brand{grid-area:1/1/2/3;max-width:none;gap:3px;order:0}
+  .shell .topbar>.brand .mark{display:block;width:32px;height:32px}
+  .shell .topbar>.topbar-status{grid-area:1/2/2/5;position:relative;inset:auto;transform:none;justify-self:center;max-width:60%;min-width:0;order:0}
+  .shell .topbar>.top-actions{display:contents}
+  .shell .topbar>.top-actions>:last-child{grid-area:1/4/2/6;justify-self:end;max-width:min(100%,29vw);min-width:0;order:0}
+  .shell .topbar .account-chip{max-width:100%;min-width:0;overflow:hidden;padding:4px 6px}
+  .shell .topbar .nickname-text,.shell .topbar .timer span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .shell .topbar>.top-actions>.btn:not(:last-child){grid-row:2;min-width:0;min-height:30px;font-size:12px;padding:4px 1px}
+  .shell .layout.playing{min-height:0;min-width:0;padding:5px;gap:5px}
+  .shell .opponents-row{justify-content:safe center;padding:1px;gap:5px}
+  .shell .opponents-row>.player{flex:1 0 142px;min-width:0;max-width:245px;padding:4px 6px;min-height:0;gap:2px}
+  .shell .playing .opponents-row .player-main small{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:11px}
+  .shell .playing .player-main>.account-avatar,.shell .playing .player-main>.seat-face{margin:2px 5px 0 0}
+  .shell .playing .player-main .account-avatar{width:22px;height:22px;font-size:12px}
+  .shell .playing .player-main .user-name{max-width:calc(100% - 30px)}
+  .shell .playing .player-tools .btn,.shell .playing .player-tools .player-kick{min-height:28px;padding:3px 5px;font-size:12px;white-space:nowrap}
+  .shell .playing .self-player.compact:has(.player-tools){flex-wrap:wrap;justify-content:center}
+  .shell .opponents-row .player-tools:empty{display:none}
+  .shell .playing .handbar.hand-area{min-height:0;height:auto;max-height:none!important;padding:4px;overflow:hidden}
+  .shell .playing .hand-layout{min-width:0;overflow:hidden;flex:none;height:calc(var(--hand-card-h,90px) + 18px);max-height:126px}
+  .shell .playing .hand-layout .card-grid{display:flex;flex-direction:row;align-items:center;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;height:100%;max-height:none;padding:6px;scrollbar-width:thin}
+  .shell .playing .hand-layout .card-grid>*{scroll-snap-align:start;flex-shrink:0}
+  .shell .playing .self-player.compact{max-width:100%;min-width:0;gap:4px;padding:3px 6px;flex-wrap:nowrap;overflow:hidden}
+  .shell .self-player .user-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:32vw}
+  .shell .self-player .username-tag{display:none}
+  .shell .self-meta{white-space:nowrap;font-size:11px}
+  .shell .lesson-layout .tutorial-strip{display:flex;align-items:center;gap:6px;line-height:1.4;padding:5px 6px;min-height:0;max-height:20dvh;overflow:auto;font-size:12px}
+  .shell .lesson-layout .lesson-dialogue{min-width:0;max-height:calc(20dvh - 12px);overflow:auto}
+  .shell .lesson-layout .tutorial-controls{flex-wrap:wrap;justify-content:end;max-width:29%;margin:0;gap:2px;max-height:calc(20dvh - 12px);overflow:auto}
+  .shell .lesson-layout .tutorial-controls .btn{min-height:26px;padding:3px 5px;font-size:12px}
+  .shell .playing .hand-head{flex-wrap:nowrap;margin:0;gap:3px}
+  .shell .playing .enough-controls{font-size:11px;padding:0;white-space:normal}
+}
+@media(max-width:600px){
+  .shell .playing .handbar.hand-area{--hand-card-w:59px;--hand-card-h:83px}
+  .shell .topbar .status-menu{position:static}
+  .shell .topbar .timer{max-width:calc(34vw - 18px);padding-inline:8px;gap:4px}
+  .shell .playing .opponents-row .player-main small{font-size:10px}
+  .shell .playing .zone{padding:5px 7px}
+  .shell .playing .zone-head{margin-bottom:3px}
+  .shell .playing .zone-head .btn{padding:3px 6px;min-height:25px}
+}
+@media(orientation:landscape) and (max-height:520px){
+  .shell .topbar:has(>.top-actions){display:flex;flex-wrap:nowrap;justify-content:space-between;gap:3px;padding:3px 4px}
+  .shell .topbar>.brand{margin:0;flex-shrink:0}
+  .shell .topbar:has(>.top-actions)>.topbar-status{max-width:16%;order:0}
+  .shell .topbar>.top-actions>:last-child{margin:0;max-width:16%}
+  .shell .topbar>.top-actions>.btn:not(:last-child){padding:3px;font-size:11px}
+  .shell .playing .handbar.hand-area{height:94px;--hand-card-w:51px;--hand-card-h:71px;grid-template-columns:min(26%,190px) minmax(0,1fr)}
+  .shell .playing .self-player.compact{flex-wrap:wrap;justify-content:center}
+  .shell .playing .hand-head{flex-direction:column}
+  .shell .playing .opponents-row .player{padding:2px 4px}
+  .shell .lesson-layout .tutorial-controls{max-width:40%}
+  .shell .playing .zone-head .btn{min-height:22px;padding:2px 5px}
 }

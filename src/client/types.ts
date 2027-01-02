@@ -24,6 +24,7 @@ export type PublicUser = {
   rating?: number;
   owned?: string[];
   frame?: string;
+  avatarKey?: string;
   back?: string;
   id: string;
   username: string;

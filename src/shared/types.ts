@@ -33,6 +33,7 @@ export interface ProductGroup {
 export interface PlayerProfile {
   rating?: number;
   frame?: string;
+  avatarKey?: string;
   accountId?: string;
   username: string;
   nickname?: string;

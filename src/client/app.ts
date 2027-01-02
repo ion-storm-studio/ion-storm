@@ -1,7 +1,7 @@
 import {chemistAvatar,openGuide,Tutorial} from './guide.js';
 import {createElement, House, RefreshCw, Link2, UserPlus, Bot, Plus, Settings, Check} from 'lucide';
 import { checkDebugOwner, debugging } from './festival.js';
-import { apiFetch } from './mobile.js';
+import { apiFetch, startMobileChecks } from './mobile.js';
 import { avatar, openCommunity } from './community.js';
 import "./styles.css";
 import "./festival.css";
@@ -866,6 +866,7 @@ applyPack();
 applyThemeColor(themeColor, false);
 render();
 void refreshAuth(true);
+startMobileChecks(()=>{if(authToken && !currentUser)void refreshAuth(true);});
 document.addEventListener("click", (event) => {
   const target = event.target as Element | null;
   if (statusMenuOpen && !target?.closest?.(".status-menu")) statusMenuOpen = false;
@@ -1467,7 +1468,7 @@ function renderAccountControls(options: { leaderboard?: boolean; menuOnly?: bool
     <div class="account-menu">
       <button class="btn account-chip" data-act="toggle-account-menu" aria-expanded="${accountMenuOpen}">
         <span class="nickname-text" style="--nickname-color:${escapeAttr(currentUser.nicknameColor)}">${escapeHtml(currentUser.nickname)}</span>
-        ${avatar(currentUser.nickname,currentUser.frame)}
+        ${avatar(currentUser.nickname,currentUser.frame,currentUser.avatarKey)}
       </button>
       ${accountMenuOpen
       ? `<div class="account-menu-popover">
@@ -1507,7 +1508,7 @@ function selfSeatOf(seats: SeatView[]): SeatView | undefined {
  */
 function renderSeatCard(seat: SeatView, index: number, options: { self?: boolean } = {}): string {
   const account = seat.bot ? undefined : seat.accountId ?? seat.profile?.accountId;
-  const icon = tutorial && !options.self ? chemistAvatar(seat.nickname) : avatar(seat.nickname,account === currentUser?.id && currentUser ? currentUser.frame : seat.profile?.frame);
+  const icon = tutorial && !options.self ? chemistAvatar(seat.nickname) : avatar(seat.nickname,account === currentUser?.id && currentUser ? currentUser.frame : seat.profile?.frame,account === currentUser?.id && currentUser ? currentUser.avatarKey : seat.profile?.avatarKey);
   const face = account ? `<button class="seat-face" data-act="community-home" data-account="${escapeAttr(account)}" aria-label="查看 ${escapeAttr(seat.nickname)} 的个人主页">${icon}</button>` : icon;
   const terminal = !tutorial && game?.status === "ended";
   const viewedSeat = terminal ? visibleSeat() : undefined;
@@ -1806,7 +1807,7 @@ function renderGameActionButtons(): string {
     '<div class="room-icons">',icon('refresh-state','刷新',RefreshCw,refreshPending),
     icon('copy-room-link','复制链接',Date.now()<copiedUntil?Check:Link2),icon('invite-friends','邀请好友',UserPlus,!host||!idle),
     icon('add-online-bot','添加机器人',Bot,!idle||!!room.duelMode||room.rulesetMode==='custom'||room.players.length>=room.capacity),
-    icon('edit-room','编辑房间',Settings,!host||!!room.duelMode||!idle),'</div>',
+    icon('edit-room','编辑房间',Settings,!host||!idle),'</div>',
     room.rulesetMode === "custom" ? `<button class="btn" data-act="view-room-rules">查看房间设置</button>` : "",
     renderAdvancedAiButton(),
     game?.status === "ended" ? `<button class="btn" data-act="export-game-log">导出日志</button>` : "",
@@ -2173,9 +2174,9 @@ function renderModal(): string {
         <section class="modal panel credits-dialog" role="dialog" aria-modal="true" aria-labelledby="creditsTitle">
           <div class="modal-head"><h2 id="creditsTitle">项目信息</h2><button class="btn ghost" data-act="modal-close">关闭</button></div>
           <div class="credits-list">
-            <div class="credits-row"><strong>项目版本</strong><span>离子风暴开源版 v1.1.3</span></div>
+            <div class="credits-row"><strong>项目版本</strong><span>离子风暴开源版 v1.1.4</span></div>
             <div class="credits-row"><strong>技术栈</strong><span>TypeScript、Vite、Node.js、Cloudflare Workers</span></div>
-            <strong class="credits-signature">最后更新日期（UTC+8）：2026-12-30 · v1.1.3</strong>
+            <strong class="credits-signature">最后更新日期（UTC+8）：2027-01-02 · v1.1.4</strong>
           </div>
         </section>
       </div>
@@ -2378,7 +2379,7 @@ function renderLeaderboardRow(entry: LeaderboardEntry, current: boolean): string
   return `
     <tr class="${current ? "leaderboard-self" : ""}">
       <td><strong>${entry.rank}</strong></td>
-      <td><button class="rank-profile" data-act="community-home" data-account="${escapeAttr(entry.id)}">${avatar(entry.nickname,entry.frame)}<strong class="nickname-text" style="--nickname-color:${escapeAttr(entry.nicknameColor)}">${escapeHtml(entry.nickname)}</strong></button></td>
+      <td><button class="rank-profile" data-act="community-home" data-account="${escapeAttr(entry.id)}">${avatar(entry.nickname,entry.frame,entry.avatarKey)}<strong class="nickname-text" style="--nickname-color:${escapeAttr(entry.nicknameColor)}">${escapeHtml(entry.nickname)}</strong></button></td>
       <td><button class="rank-profile username-text" data-act="community-home" data-account="${escapeAttr(entry.id)}">@${escapeHtml(entry.username)}</button></td>
       <td>${entry.points}</td>
       <td>${entry.gamesWon}/${entry.gamesPlayed}</td>
@@ -2689,16 +2690,11 @@ function bind(): void {
     });
   });
   document.querySelectorAll<HTMLElement>("[data-card]").forEach((el) => {
+    let lastTap = -Infinity;
     el.addEventListener("click", () => {
       const card = el.dataset.card as CardId | "all";
       const index = Number(el.dataset.cardIndex);
-      if (enoughHand) {
-        if (!enoughHand.options.has(card)) return;
-        if (!isIon(card)) return;
-        if (el.closest(".handbar")) playOriginElement = capturePlayOrigin(el) ?? null;
-        toggleCardActionFlyout(el, card);
-        return;
-      }
+      if (tutorial?.locked || (enoughHand && !enoughHand.options.has(card))) return;
       // 记下「玩家刚刚点的是哪一张手牌」：出牌平移动画（play-anim.ts）从这张牌的位置起飞。
       // 存的是**快照**（矩形 + 一份深拷贝），不是元素引用：点牌到真正出牌之间可能插进一次整页
       // 重渲染（「多条合法操作 → 弹窗 → 选中」这条路径就是先 render() 再 submit()），
@@ -2706,6 +2702,14 @@ function bind(): void {
       // 只认手牌区里的牌（溶液区 / 生成物区的牌没有 data-card，这里再兜一层更保险）。
       if (el.closest(".handbar")) playOriginElement = capturePlayOrigin(el) ?? null;
       if (cardClickTimer) window.clearTimeout(cardClickTimer);
+      const now = performance.now();
+      if (now-lastTap < 320) {
+        lastTap=-Infinity;
+        cardClickTimer=0;
+        handleCardDoubleClick(card,index);
+        return;
+      }
+      lastTap=now;
       cardClickTimer = window.setTimeout(() => {
         cardClickTimer = 0;
         // 单击优先弹悬浮操作窗（触屏点按走的是同一个 click）。窗子接管了这次点击就直接 return，
@@ -2727,14 +2731,7 @@ function bind(): void {
         render();
       }, 220);
     });
-    el.addEventListener("dblclick", (event) => {
-      event.preventDefault();
-      if (enoughHand) return;
-      if (cardClickTimer) window.clearTimeout(cardClickTimer);
-      cardClickTimer = 0;
-      if(tutorial){toggleCardActionFlyout(el,el.dataset.card!);return;}
-      void handleCardDoubleClick(el.dataset.card as CardId | "all", Number(el.dataset.cardIndex));
-    });
+    el.addEventListener('dblclick', event=>event.preventDefault());
   });
   document.querySelectorAll<HTMLElement>("[data-exchange-index]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -5384,12 +5381,16 @@ function handleCardDoubleClick(card: CardId | "all", index?: number): void {
     selectedCard = card;
     selectedHandIndex = index ?? null;
   }
-  const actions = actionsForPlayer(seat.id).filter((action) => actionMatchesCard(action, card));
+  if(tutorial?.hint && actionMatchesCard(tutorial.hint,card)){
+    void submit(tutorial.hint);
+    return;
+  }
+  const actions = enoughHand ? enoughHand.options.get(card) ?? [] : actionsForPlayer(seat.id).filter((action) => actionMatchesCard(action, card));
   if (actions.length === 0) {
     toast("这张牌当前没有合法操作");
     return;
   }
-  if (actions.length === 1) {
+  if (actions.length === 1 || enoughHand) {
     void submit(actions[0]);
     return;
   }
@@ -6382,8 +6383,10 @@ function productTitleHtml(product: ClientGame["zones"]["products"][number]): str
 
 async function refreshAuth(onStartup=false): Promise<void> {
   if (!authToken) return;
+  const requestedToken=authToken;
   try {
     const data = await httpGet("/api/auth/me");
+    if(requestedToken!==authToken)return;
     currentUser = data.user;
     if (currentUser && modal?.kind === "auth") modal = null;
     if(onStartup && currentUser) void loginNotices(currentUser.id).catch(()=>toast('未能加载公告'));
@@ -6392,8 +6395,9 @@ async function refreshAuth(onStartup=false): Promise<void> {
       localStorage.removeItem("ionStormAuthToken");
     }
     if (!currentUser?.advancedAiAccess) resetAdvancedAiState();
-    if (currentUser) await refreshRequestNotifications();
+    if (currentUser) await refreshRequestNotifications().catch(()=>toast('未能加载通知'));
   } catch (error) {
+    if(requestedToken!==authToken)return;
     // 只有服务端明确否认这个 token（401/403）才清 session。后端没起来、代理 502、网络抖动一律保留
     // token，否则刷新一次就被静默登出——设置弹窗会只剩「常规设置」一个页签，看着像权限判定写错了。
     // 服务端 401/403 都是 res.status(...).json({ error })，所以正常路径一定带得到 status。
@@ -6447,7 +6451,7 @@ async function submitAuth(): Promise<void> {
     localStorage.setItem("ionStormAuthToken", authToken);
     localStorage.setItem("ionStormGuestOk", "1");
     if(authMode==='login') void loginNotices(data.user.id).catch(()=>toast('未能加载公告'));
-    await refreshRequestNotifications();
+    await refreshRequestNotifications().catch(()=>toast('未能加载通知'));
     modal = null;
     if (location.pathname === "/invite") {
       await openInviteManagement();
@@ -7647,7 +7651,7 @@ function userProfile(user: PublicUser): PlayerProfile {
     subtitle: user.subtitle,
     hasAdvancedPerk: user.hasAdvancedPerk,
     points: user.points,
-    rating:user.rating, frame:user.frame,
+    rating:user.rating, frame:user.frame, avatarKey:user.avatarKey,
   };
 }
 

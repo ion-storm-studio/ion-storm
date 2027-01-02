@@ -18,7 +18,8 @@
  *
  * 本模块顶层不调用 getBridge()（只在函数体内调用），所以模块求值顺序不影响正确性。
  */
-import { apiFetch, endpoint } from './mobile.js';
+import { apiFetch, endpoint, android } from './mobile.js';
+import { release } from '../shared/android.js';
 import { getBridge } from "./context.js";
 import { toast } from "./dom.js";
 
@@ -177,7 +178,7 @@ export function connectSocket(code: string, contextVersion = getBridge().gameCon
   let nextSocket: WebSocket;
   try {
     const origin = endpoint ? endpoint.replace(/^https:/,'wss:') : `${wsProtocol}://${location.host}`;
-    nextSocket = new WebSocket(`${origin}/ws?code=${encodeURIComponent(code)}`);
+    nextSocket = new WebSocket(`${origin}/ws?code=${encodeURIComponent(code)}${android?'&androidBuild='+release.build:''}`);
   } catch {
     startHttpFallback(code, contextVersion);
     scheduleSocketReconnect(code, contextVersion);

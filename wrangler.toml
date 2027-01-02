@@ -2,6 +2,9 @@ name = "ion-storm"
 main = "worker/index.ts"
 compatibility_date = "2026-05-24"
 compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+routes = [{ pattern = "ion.chem-studio.com", custom_domain = true }]
 
 [assets]
 directory = "./dist/client"
@@ -27,15 +30,15 @@ new_sqlite_classes = ["RoomState"]
 
 [[kv_namespaces]]
 binding = "ION_USERS"
-id = "REPLACE_WITH_ION_USERS_KV_ID"
+id = "037a0d14a05b499d98796ac508f21a95"
 
 [[kv_namespaces]]
 binding = "ION_ROOMS"
-id = "REPLACE_WITH_ION_ROOMS_KV_ID"
+id = "78aeea76b56a45c8bc592c5adf600684"
 
 [[kv_namespaces]]
 binding = "ION_SESSIONS"
-id = "REPLACE_WITH_ION_SESSIONS_KV_ID"
+id = "7fb00cc5d8d24cd0a74f3090cae937ff"
 
 
 

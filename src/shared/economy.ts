@@ -32,6 +32,7 @@ export interface Economy {
   rating?: number;
   owned?: string[];
   frame?: string;
+  avatarKey?: string;
   back?: string;
   signature?: string;
   cover?: string;
@@ -43,7 +44,7 @@ export function balance(u: Account) {
   return u.auCents ?? Math.max(0, Math.round((u.points ?? 0) * 100));
 }
 export function wallet(u: Account) {
-  return {tutorial:u.tutorial,au:balance(u)/100, rating:u.rating ?? 1000, owned:u.owned ?? [], frame:u.frame, back:u.back};
+  return {tutorial:u.tutorial,au:balance(u)/100, rating:u.rating ?? 1000, owned:u.owned ?? [], frame:u.frame, avatarKey:u.avatarKey, back:u.back};
 }
 export function checkpoint(u:Account,at:number){
   const list=u.history??=[];
@@ -75,7 +76,7 @@ export function publicStats(u: Account, now = Date.now()) {
   });
   periods.push({games:u.gamesPlayed,wins:u.gamesWon,points:u.points ?? 0});
   const best = Object.entries(u.mastery ?? {}).sort(([,a],[,b]) => b.wins / b.plays - a.wins / a.plays || b.plays - a.plays)[0];
-  return { history:u.history??[], periods, best:best && {card:best[0].slice(1), ...best[1]}, signature:u.signature, cover:u.cover,
+  return { avatarKey:u.avatarKey, history:u.history??[], periods, best:best && {card:best[0].slice(1), ...best[1]}, signature:u.signature, cover:u.cover,
     packs:(u.owned ?? []).filter(id=>id==='spring'||id==='midnight') };
 }
 export function trade(u: Account, body: Record<string,unknown>, random: (limit:number)=>number, shop:Shop = defaultShop) {
