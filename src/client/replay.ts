@@ -1,17 +1,17 @@
 import { compareHandCards,CARDS, FORMULA_HTML, LABELS } from "../shared/cards.js";
-import type { AnyGameState, CardInstance } from "../shared/types.js";
+import type { CardInstance } from "../shared/types.js";
 import type { ResolvedCustomRules } from "../shared/custom-rules-types.js";
 import { escapeHtml } from "./dom.js";
 import { kindName, coloredIonStyle } from "./format.js";
 import {avatar} from './community.js';
 import { httpGet } from "./online.js";
 import { withLoading } from './loading.js';
-import { importReplay, validateFrames, type Frame } from "./replay-data.js";
+import { canAutoPlay, importReplay, validateFrames, type Frame, type ReplayGame } from "./replay-data.js";
 
 const text = (value: unknown) => escapeHtml(String(value ?? ""));
 
 // Imported data is display-only. Never run custom steps or replace the live game.
-function cards(game: AnyGameState, list: readonly (string | CardInstance)[]): string {
+function cards(game: ReplayGame, list: readonly (string | CardInstance)[]): string {
   const rules = "custom" in game ? game.custom?.rules as ResolvedCustomRules | undefined : undefined;
   return list.map(card => {
     const id = typeof card === "string" ? card : card.cardId;
@@ -22,7 +22,7 @@ function cards(game: AnyGameState, list: readonly (string | CardInstance)[]): st
   }).join("");
 }
 
-function handStacks(game:AnyGameState,hand:readonly (string|CardInstance)[]){
+function handStacks(game:ReplayGame,hand:readonly (string|CardInstance)[]){
   if('custom' in game||hand.some(c=>typeof c!=='string'))return cards(game,hand);
   const counts=new Map<string,number>();
   for(const id of hand as string[])counts.set(id,(counts.get(id)??0)+1);
@@ -50,6 +50,7 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
       <button class="btn" id="rpImport">导入对局记录</button><input hidden type="file" accept=".csv,text/csv" />
       <select id="rpCloud" aria-label="云端对局" hidden><option value="">选择云端对局</option></select>
       <small role="status"></small>
+      <small id="rpManual" hidden>时间数据缺失或无效，无法自动播放。请使用上一步、下一步或拖动进度条。</small>
       <fieldset disabled>
         <div><select id="rpMode" aria-label="回放模式"><option value="step">分步</option><option value="real">实时</option></select>
         <select id="rpSpeed" aria-label="播放倍速">${[0.25,0.5,1,1.5,2,4,8].map(n => `<option value="${n}" ${n===1?"selected":""}>${n}×</option>`).join("")}</select></div>
@@ -99,7 +100,9 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
   const hand = get<HTMLDialogElement>(".rp-hand");
   const board = get("main");
   const status = get('.rp-panel small');
+  const manual = get('#rpManual');
   let frames: Frame[] = [];
+  let autoplay = false;
   let index = 0, view = 0, inspecting = 0, request = 0;
   let playing = false, timer = 0, elapsed = 0, started = 0, rate = 1;
 
@@ -112,16 +115,17 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
   }
 
   function renderFrame() {
-    const { game, note } = frames[index];
+    const { game, note, legacyActor } = frames[index];
     const player = game.players[view] ?? game.players[0];
     const seat = (i: number) => {
       const p = game.players[i];
-      const active = i === game.currentPlayer;
+      const active = legacyActor !== '' && i === game.currentPlayer;
       const label = `<strong>${text(p.nickname)}</strong><small>手牌 ${p.hand.length} · 剩余 ${active ? game.actionPoints : 0} 步</small>`;
       return `<div class="player ${player===p?"self-player compact":""} ${active ? "active" : ""}">${avatar(p.nickname)}${player === p ? label : `<button data-peek="${i}">${label}</button><button class="btn" data-view="${i}">切换视角</button>`}</div>`;
     };
-    get('#rpActor').textContent=game.players[game.currentPlayer].nickname;
-    get('#rpStats').innerHTML=`<p>当前　${text(game.players[game.currentPlayer].nickname)}</p><p>出牌机会　${game.actionPoints}</p><p>牌库　${game.zones.drawPile?.length??0}</p><p>生成物　${game.zones.products.length}</p>`;
+    const actor = legacyActor === undefined ? game.players[game.currentPlayer].nickname : legacyActor || '系统';
+    get('#rpActor').textContent = actor;
+    get('#rpStats').innerHTML=`<p>${legacyActor === undefined ? '当前' : '事件玩家'}　${text(actor)}</p><p>出牌机会　${game.actionPoints}</p><p>牌库　${text(game.zones.drawPile?.length ?? '未记录')}</p><p>生成物　${game.zones.products.length}</p>`;
     board.innerHTML = `<div class="rp-seats opponents-row">${game.players.map((p,i)=>p===player?'':seat(i)).join('')}</div>
       <section class="board"><div class="zone panel"><div class="zone-head"><button class="btn" data-log>对局记录</button><h2>溶液区</h2><span>${game.zones.solution.length} 张离子</span></div><div class="rp-cards">${cards(game,game.zones.solution)}</div></div>
       <div class="zone panel"><div class="zone-head"><h2>生成物区</h2><span>${game.zones.products.length} 组</span></div><div class="rp-cards">${game.zones.products.map(p=>`<div class="rp-product"><strong>${text(p.label)}</strong><div class="rp-cards">${cards(game,p.cards)}</div></div>`).join('')}</div></div></section>
@@ -139,7 +143,8 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
     for (const { prev, play, next } of groups) {
       prev.disabled = index === 0;
       next.disabled = last;
-      play.textContent = playing ? "暂停" : last ? "重播" : "播放";
+      play.disabled = !autoplay;
+      play.textContent = frames.length && !autoplay ? "仅手动" : playing ? "暂停" : last ? "重播" : "播放";
     }
   }
 
@@ -149,12 +154,12 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
     playing = false;
   }
   function schedule() {
-    if (index >= frames.length-1) playing = false;
+    if (!autoplay || index >= frames.length-1) playing = false;
     renderFrame();
     if (!playing) return;
     started = performance.now();
     rate = Number(speed.value);
-    const interval = mode.value === "real" ? frames[index+1].waitMs : 1000;
+    const interval = mode.value === "real" ? frames[index+1].waitMs! : 1000;
     timer = window.setTimeout(() => {
       index++;
       elapsed = 0;
@@ -169,6 +174,7 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
   }
   range.oninput = () => seek(Number(range.value));
   function togglePlayback() {
+    if (!autoplay) return;
     if (playing) pause();
     else {
       if (index === frames.length-1) seek(0);
@@ -220,6 +226,10 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
       const next = await source;
       if (token !== request) return;
       frames = next;
+      autoplay = canAutoPlay(frames);
+      manual.hidden = autoplay;
+      mode.disabled = speed.disabled = !autoplay;
+      for (const { play } of groups) play.title = autoplay ? '' : manual.textContent!;
       view = accountId ? Math.max(0, frames[0].game.players.findIndex(p => p.accountId === accountId)) : 0;
       range.max = String(frames.length-1);
       seek(0);
