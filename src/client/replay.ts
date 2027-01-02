@@ -5,6 +5,7 @@ import { escapeHtml } from "./dom.js";
 import { kindName, coloredIonStyle } from "./format.js";
 import {avatar} from './community.js';
 import { httpGet } from "./online.js";
+import { withLoading } from './loading.js';
 import { importReplay, validateFrames, type Frame } from "./replay-data.js";
 
 const text = (value: unknown) => escapeHtml(String(value ?? ""));
@@ -240,7 +241,7 @@ export function openReplay(accountId:string|undefined,header:(status:string)=>st
     const chosen = file.files?.[0];
     if (!chosen) return;
     file.value = cloud.value = "";
-    void load(chosen.text().then(importReplay));
+    void load(withLoading(chosen.text().then(importReplay), root));
   };
   cloud.onchange = () => {
     if (cloud.value) void load(httpGet(`/api/replays/${encodeURIComponent(cloud.value)}`).then(data => validateFrames(data.replay.frames)));

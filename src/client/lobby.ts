@@ -1,4 +1,6 @@
 import {httpGet,httpPost} from './online.js';
+import {loadBoard} from './community-data.js';
+import {withLoading} from './loading.js';
 import {escapeHtml as esc,escapeAttr as attr} from './dom.js';
 import type {lobbyView} from '../shared/lobby.js';
 import type {Member,publicNotices} from '../shared/community.js';
@@ -25,11 +27,11 @@ export function newsHtml(notices:News) {
 export async function showNews() {
   const board=document.getElementById('bulletins');
   if(!board)return;
-  try {board.innerHTML=newsHtml((await httpGet('/api/board')).notices);}
+  try {board.innerHTML=newsHtml((await loadBoard()).notices);}
   catch(e){board.textContent=message(e);}
 }
 export async function loginNotices(userId:string) {
-  const {notices}:{notices:News}=await httpGet('/api/board');
+  const {notices}=await loadBoard();
   const unread=notices.filter(n=>n.unread);
   if(!unread.length||current()!==userId)return;
   panel('新公告',newsHtml(unread));
@@ -68,7 +70,7 @@ async function poll() {
   if(!id){clearTray();return;}
   try {
     polling=true;
-    const view:View=await httpGet(active?.open?'/api/lobby':'/api/lobby?alerts=1').finally(()=>{if(run===serial)polling=false;});
+    const view:View=await httpGet(active?.open?'/api/lobby':'/api/lobby?alerts=1',{background:true}).finally(()=>{if(run===serial)polling=false;});
     if(id!==current()||run!==serial)return;
     if(active?.open&&view.rooms) refresh(view);
     const keys=new Set<string>();
@@ -155,5 +157,5 @@ export function openHall(create:()=>void,hostCode?:string) {
       void poll();
     }catch(e){status.textContent=message(e);}
   };
-  void poll();
+  void withLoading(poll(), d);
 }

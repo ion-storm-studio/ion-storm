@@ -1,4 +1,6 @@
 import {httpGet,httpPost} from './online.js';
+import {clearShop} from './community-data.js';
+import {pulseLoading} from './loading.js';
 import {escapeHtml as esc,escapeAttr as attr} from './dom.js';
 import {message} from './lobby.js';
 import {wheels,catalog,type Shop,type Item,type Prize} from '../shared/economy.js';
@@ -54,10 +56,12 @@ export async function manageContent(d:HTMLElement,announcements=false){
     ({shop,notices:news}=await httpGet('/api/board'));draw(tab);
   }
   async function save(data:Record<string,unknown>){
-    await httpPost('/api/lobby',data);await load();status.textContent='更改已保存';
+    await httpPost('/api/lobby',data);
+    if(data.action==='shop') clearShop();
+    await load();status.textContent='更改已保存';
   }
   try {await load();}catch(e){status.textContent=message(e);return;}
-  d.querySelectorAll<HTMLButtonElement>('nav button').forEach((b,i)=>b.onclick=()=>{if(tab===1)captureWheel(shop);status.textContent='';draw(i);});
+  d.querySelectorAll<HTMLButtonElement>('nav button').forEach((b,i)=>b.onclick=()=>{pulseLoading();if(tab===1)captureWheel(shop);status.textContent='';draw(i);});
   form.onchange=e=>{const el=e.target as HTMLSelectElement;if(el.name==='wheelSelect'){captureWheel(shop);selected=Number(el.value);draw(1);}if(el.name==='kind')el.parentElement!.querySelector('label')!.hidden=el.value!=='pt';};
   form.onreset=()=>{form.querySelector('button.primary')!.textContent='发布公告';};
   form.onclick=async e=>{
